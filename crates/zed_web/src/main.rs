@@ -14,6 +14,8 @@ mod open_files;
 mod remote_project;
 #[cfg(target_family = "wasm")]
 mod status_items;
+#[cfg(target_family = "wasm")]
+mod terminal_keybar;
 #[cfg(any(test, target_family = "wasm"))]
 mod text_input;
 #[cfg(target_family = "wasm")]

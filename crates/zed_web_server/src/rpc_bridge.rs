@@ -12,10 +12,10 @@ use tokio::{
 use crate::remote_server::{RemoteServer, RemoteServerStreams, SessionRequest};
 
 /// These tell the client not to reconnect by itself. Keep them in sync with `web_transport`.
-const CLOSE_CODE_REPLACED: u16 = 4001;
+pub const CLOSE_CODE_REPLACED: u16 = 4001;
 const CLOSE_CODE_SESSION_LOST: u16 = 4002;
-const CLOSE_CODE_NORMAL: u16 = 1000;
-const CLOSE_CODE_INTERNAL_ERROR: u16 = 1011;
+pub const CLOSE_CODE_NORMAL: u16 = 1000;
+pub const CLOSE_CODE_INTERNAL_ERROR: u16 = 1011;
 /// The protocol limits close reasons to 123 bytes.
 const MAXIMUM_CLOSE_REASON_LEN: usize = 123;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -65,19 +65,7 @@ impl RpcBridge {
                 (CLOSE_CODE_INTERNAL_ERROR, format!("{error:#}"))
             }
         };
-
-        let mut reason = reason;
-        reason.truncate(reason.floor_char_boundary(MAXIMUM_CLOSE_REASON_LEN));
-        let close = socket.send(Message::Close(Some(CloseFrame {
-            code,
-            reason: Cow::Owned(reason),
-        })));
-        match tokio::time::timeout(CLOSE_TIMEOUT, close).await {
-            Ok(Ok(())) => {}
-            // This is the usual outcome when the browser is the one that disconnected.
-            Ok(Err(error)) => log::debug!("could not send a close frame: {error}"),
-            Err(_) => log::debug!("timed out sending a close frame"),
-        }
+        close_socket(&mut socket, code, reason).await;
     }
 
     async fn forward_messages(
@@ -110,6 +98,20 @@ impl RpcBridge {
             }
             result = forward(socket, streams) => result.map(|()| Outcome::Disconnected),
         }
+    }
+}
+
+pub async fn close_socket(socket: &mut WebSocket, code: u16, mut reason: String) {
+    reason.truncate(reason.floor_char_boundary(MAXIMUM_CLOSE_REASON_LEN));
+    let close = socket.send(Message::Close(Some(CloseFrame {
+        code,
+        reason: Cow::Owned(reason),
+    })));
+    match tokio::time::timeout(CLOSE_TIMEOUT, close).await {
+        Ok(Ok(())) => {}
+        // This is the usual outcome when the browser is the one that disconnected.
+        Ok(Err(error)) => log::debug!("could not send a close frame: {error}"),
+        Err(_) => log::debug!("timed out sending a close frame"),
     }
 }
 

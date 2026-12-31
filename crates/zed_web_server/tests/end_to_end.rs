@@ -27,8 +27,8 @@ use tokio::{
     task::{JoinHandle, LocalSet},
 };
 use web_transport::{
-    Attachment, CLOSE_CODE_REPLACED, CLOSE_CODE_SESSION_LOST, IncomingMessage, RemoteBuffer,
-    RpcSession,
+    Attachment, CLOSE_CODE_REPLACED, CLOSE_CODE_SESSION_LOST, IncomingMessage, PtyClientMessage,
+    PtyCommand, PtyServerMessage, PtySize, RemoteBuffer, RpcSession,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -535,13 +535,251 @@ async fn test_identified_sessions_have_their_own_state() -> Result<()> {
         .await
 }
 
+const PTY_SIZE: PtySize = PtySize {
+    columns: 90,
+    rows: 20,
+};
+
+struct TerminalConnection {
+    socket: async_tungstenite::WebSocketStream<async_tungstenite::tokio::TokioAdapter<TcpStream>>,
+}
+
+impl TerminalConnection {
+    async fn open(server: &TestServer) -> Result<Self> {
+        let socket = server.open_websocket("/ws/pty", &[]).await?;
+        Ok(Self { socket })
+    }
+
+    async fn send(&mut self, message: &PtyClientMessage) -> Result<()> {
+        let message = serde_json::to_string(message)?;
+        Ok(self.socket.send(Message::Text(message.into())).await?)
+    }
+
+    async fn write(&mut self, input: &str) -> Result<()> {
+        let input = input.as_bytes().to_vec();
+        Ok(self.socket.send(Message::Binary(input.into())).await?)
+    }
+
+    async fn receive(&mut self) -> Result<Message> {
+        with_timeout("receiving from the terminal", async {
+            loop {
+                match self.socket.next().await.context("the socket closed")?? {
+                    Message::Ping(_) => {}
+                    message => return Ok(message),
+                }
+            }
+        })
+        .await
+    }
+
+    async fn receive_message(&mut self) -> Result<PtyServerMessage> {
+        match self.receive().await? {
+            Message::Text(text) => Ok(serde_json::from_str(&text)?),
+            message => bail!("expected text, but got {message:?}"),
+        }
+    }
+
+    /// Returns the output up to the one that contains `expected`.
+    async fn read_until(&mut self, expected: &str) -> Result<String> {
+        let mut output = Vec::new();
+        loop {
+            let Message::Binary(bytes) = self.receive().await? else {
+                bail!("the output ended: {:?}", String::from_utf8_lossy(&output));
+            };
+            output.extend(&bytes[..]);
+            let text = String::from_utf8_lossy(&output);
+            if text.contains(expected) {
+                return Ok(text.into_owned());
+            }
+        }
+    }
+}
+
+async fn process_exists(process_id: &str) -> Result<bool> {
+    let status = Command::new("kill")
+        .args(["-0", process_id])
+        .stderr(Stdio::null())
+        .status()
+        .await?;
+    Ok(status.success())
+}
+
+#[tokio::test]
+async fn test_terminal_survives_reconnecting() -> Result<()> {
+    let server = TestServer::start(&[]).await?;
+    let mut connection = TerminalConnection::open(&server).await?;
+    connection
+        .send(&PtyClientMessage::Create {
+            command: PtyCommand {
+                program: Some("/bin/sh".into()),
+                environment: [("PS1".to_string(), "$ ".to_string())].into(),
+                ..PtyCommand::default()
+            },
+            size: PTY_SIZE,
+        })
+        .await?;
+    let PtyServerMessage::Created { pty_id } = connection.receive_message().await? else {
+        bail!("the terminal was not created");
+    };
+    connection
+        .write("marker=kept; echo \"안녕 terminal\" && printf '\\033[32mOK\\033[0m\\n' && pwd\r")
+        .await?;
+    let workspace = format!("\n{}\r\n", server.workspace_path()?);
+    let output = connection.read_until(&workspace).await?;
+    assert!(output.contains("\n안녕 terminal\r\n"), "{output:?}");
+    assert!(output.contains("\u{1b}[32mOK\u{1b}[0m\r\n"), "{output:?}");
+    connection
+        .send(&PtyClientMessage::Resize {
+            size: PtySize {
+                columns: 120,
+                rows: 40,
+            },
+        })
+        .await?;
+    connection.write("stty size\r").await?;
+    connection.read_until("\n40 120\r\n").await?;
+
+    // The shell keeps running while nothing is connected.
+    connection.write("sleep 1; echo aw''ay\r").await?;
+    connection.read_until("aw''ay").await?;
+    drop(connection);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let mut connection = TerminalConnection::open(&server).await?;
+    connection.send(&PtyClientMessage::List).await?;
+    let PtyServerMessage::Listed { ptys } = connection.receive_message().await? else {
+        bail!("the terminals were not listed");
+    };
+    assert_eq!(ptys.len(), 1);
+    assert_eq!(ptys[0].pty_id, pty_id);
+    assert_eq!(ptys[0].cwd, server.workspace_path()?);
+    assert!(!ptys[0].is_attached);
+
+    let attach = PtyClientMessage::Attach {
+        pty_id: pty_id.clone(),
+        size: PTY_SIZE,
+        offset: None,
+    };
+    connection.send(&attach).await?;
+    let PtyServerMessage::Attached {
+        offset: 0,
+        replay_length,
+        ..
+    } = connection.receive_message().await?
+    else {
+        bail!("the terminal was not attached");
+    };
+    let replay = connection.read_until("\naway\r\n").await?;
+    assert!(replay.contains("안녕 terminal"), "{replay:?}");
+    assert!(replay_length >= "안녕 terminal".len() as u64);
+    connection.write("echo \"<$marker>\"; stty size\r").await?;
+    let output = connection.read_until("\n20 90\r\n").await?;
+    assert!(output.contains("\n<kept>\r\n"), "{output:?}");
+
+    // A newer connection takes over, and can end the shell.
+    let mut newer_connection = TerminalConnection::open(&server).await?;
+    newer_connection.send(&attach).await?;
+    newer_connection.receive_message().await?;
+    newer_connection.read_until("<kept>").await?;
+    loop {
+        match connection.receive().await? {
+            Message::Close(Some(frame)) => {
+                assert_eq!(u16::from(frame.code), CLOSE_CODE_REPLACED);
+                break;
+            }
+            Message::Binary(_) => {}
+            message => bail!("expected to be replaced, but got {message:?}"),
+        }
+    }
+    newer_connection.write("exit 7\r").await?;
+    loop {
+        match newer_connection.receive().await? {
+            Message::Binary(_) => {}
+            Message::Text(text) => {
+                assert_eq!(
+                    serde_json::from_str::<PtyServerMessage>(&text)?,
+                    PtyServerMessage::Exited { exit_code: Some(7) }
+                );
+                break;
+            }
+            message => bail!("expected the exit code, but got {message:?}"),
+        }
+    }
+    let mut connection = TerminalConnection::open(&server).await?;
+    connection.send(&attach).await?;
+    assert_eq!(
+        connection.receive_message().await?,
+        PtyServerMessage::NotFound { pty_id }
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn test_terminals_end_when_closed_and_with_the_server() -> Result<()> {
+    let server = TestServer::start(&[]).await?;
+    let mut process_ids = Vec::new();
+    let mut connections = Vec::new();
+    for _ in 0..2 {
+        let mut connection = TerminalConnection::open(&server).await?;
+        connection
+            .send(&PtyClientMessage::Create {
+                command: PtyCommand {
+                    program: Some("/bin/sh".into()),
+                    arguments: vec!["-c".into(), "echo $$; sleep 100".into()],
+                    ..PtyCommand::default()
+                },
+                size: PTY_SIZE,
+            })
+            .await?;
+        connection.receive_message().await?;
+        let output = connection.read_until("\r\n").await?;
+        process_ids.push(output.trim().to_string());
+        connections.push(connection);
+    }
+    for process_id in &process_ids {
+        assert!(process_exists(process_id).await?);
+    }
+
+    let mut connection = connections.remove(0);
+    connection.send(&PtyClientMessage::Close).await?;
+    assert!(matches!(connection.receive().await?, Message::Close(_)));
+    assert!(!process_exists(&process_ids[0]).await?);
+    assert!(process_exists(&process_ids[1]).await?);
+
+    server.stop().await?;
+    assert!(!process_exists(&process_ids[1]).await?);
+    Ok(())
+}
+
+/// Starts the shell that users get, instead of one that the client asks for.
+#[tokio::test]
+async fn test_default_shell_is_interactive() -> Result<()> {
+    let server = TestServer::start(&[]).await?;
+    let mut connection = TerminalConnection::open(&server).await?;
+    connection
+        .send(&PtyClientMessage::Create {
+            command: PtyCommand::default(),
+            size: PTY_SIZE,
+        })
+        .await?;
+    connection.receive_message().await?;
+    connection
+        .write("case $- in *i*) echo inter''active $TERM;; esac\r")
+        .await?;
+    connection
+        .read_until("interactive xterm-256color\r\n")
+        .await?;
+    connection.send(&PtyClientMessage::Close).await?;
+    server.stop().await
+}
+
 #[tokio::test]
 async fn test_requests_need_token_and_same_origin() -> Result<()> {
     let server = TestServer::start(&["--auth-token", TOKEN]).await?;
 
     assert_eq!(server.get("/health", "").await?.0, 200);
     assert_eq!(server.get("/api/config", "").await?.0, 401);
-    for path in ["/ws", "/ws/rpc"] {
+    for path in ["/ws", "/ws/rpc", "/ws/pty"] {
         assert_eq!(server.websocket_status(path, &[]).await?, 401);
     }
     for path in ["/?token=wrong", "/api/auth?token=wrong", "/api/auth"] {
@@ -586,7 +824,7 @@ async fn test_requests_need_token_and_same_origin() -> Result<()> {
     );
 
     let origin = format!("http://{}", server.host);
-    for path in ["/ws", "/ws/rpc"] {
+    for path in ["/ws", "/ws/rpc", "/ws/pty"] {
         let status = server
             .websocket_status(path, &[("cookie", cookie), ("origin", &origin)])
             .await?;
@@ -607,10 +845,9 @@ async fn test_echo_endpoint_works_without_token() -> Result<()> {
     let server = TestServer::start(&[]).await?;
     assert_eq!(server.get("/api/config", "").await?.0, 200);
     let rebound_host = [("host", "evil.example"), ("origin", "http://evil.example")];
-    assert_eq!(
-        server.websocket_status("/ws/rpc", &rebound_host).await?,
-        403
-    );
+    for path in ["/ws/rpc", "/ws/pty"] {
+        assert_eq!(server.websocket_status(path, &rebound_host).await?, 403);
+    }
 
     let (mut socket, _) = connect_async(format!("ws://{}/ws", server.host)).await?;
     socket.send(Message::Text("한글".into())).await?;

@@ -1486,7 +1486,6 @@ impl Project {
                 buffers_needing_diff: Default::default(),
                 git_diff_debouncer: DebouncedDelay::new(),
                 terminals: Terminals {
-                    #[cfg(not(target_family = "wasm"))]
                     local_handles: Vec::new(),
                 },
                 node: Some(node),
@@ -1730,7 +1729,6 @@ impl Project {
                 buffers_needing_diff: Default::default(),
                 git_diff_debouncer: DebouncedDelay::new(),
                 terminals: Terminals {
-                    #[cfg(not(target_family = "wasm"))]
                     local_handles: Vec::new(),
                 },
                 node: Some(node),
@@ -2027,7 +2025,6 @@ impl Project {
                 buffers_needing_diff: Default::default(),
                 git_diff_debouncer: DebouncedDelay::new(),
                 terminals: Terminals {
-                    #[cfg(not(target_family = "wasm"))]
                     local_handles: Vec::new(),
                 },
                 node: None,

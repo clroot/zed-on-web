@@ -317,7 +317,7 @@ impl TerminalPanel {
                 .log_err()
                 .flatten()
         {
-            let started_at = std::time::Instant::now();
+            let started_at = web_time::Instant::now();
             let deserialized = workspace
                 .update_in(cx, |workspace, window, cx| {
                     deserialize_terminal_panel(
@@ -997,6 +997,41 @@ impl TerminalPanel {
                     Err(error)
                 }
             }
+        })
+    }
+
+    /// Adds a terminal that is already running on the server.
+    #[cfg(target_family = "wasm")]
+    pub fn attach_terminal(
+        &mut self,
+        pty_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<WeakEntity<Terminal>>> {
+        let workspace = self.workspace.clone();
+        self.spawn_pending_terminal(window, cx, async move |terminal_panel, cx| {
+            let project = workspace.read_with(cx, |workspace, _| workspace.project().clone())?;
+            let terminal = project
+                .update(cx, |project, cx| project.attach_terminal(pty_id, cx))
+                .await?;
+            let pane = terminal_panel
+                .read_with(cx, |terminal_panel, _| terminal_panel.active_pane.clone())?;
+            workspace.update_in(cx, |workspace, window, cx| {
+                let terminal_view = Box::new(cx.new(|cx| {
+                    TerminalView::new(
+                        terminal.clone(),
+                        workspace.weak_handle(),
+                        workspace.database_id(),
+                        workspace.project().downgrade(),
+                        window,
+                        cx,
+                    )
+                }));
+                pane.update(cx, |pane, cx| {
+                    pane.add_item(terminal_view, true, false, None, window, cx);
+                });
+                terminal.downgrade()
+            })
         })
     }
 
@@ -1834,6 +1869,14 @@ impl workspace::TerminalProvider for TerminalProvider {
                         .read_with(cx, |terminal, cx| terminal.wait_for_completed_task(cx))
                         .ok()?
                         .await?;
+                    #[cfg(target_family = "wasm")]
+                    let exit_status = {
+                        // The standard library can't represent failures in browsers.
+                        if !exit_status.success() {
+                            return Some(Err(anyhow!("the task failed: {exit_status}")));
+                        }
+                        ExitStatus::default()
+                    };
                     Some(Ok(exit_status))
                 }
                 Err(e) => Some(Err(e)),

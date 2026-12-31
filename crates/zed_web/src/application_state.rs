@@ -20,7 +20,7 @@ use util::ResultExt as _;
 use vim_mode_setting::{HelixModeSetting, VimModeSetting};
 use workspace::{AppState, WorkspaceStore};
 
-use crate::web_workspace;
+use crate::{terminal_keybar, web_workspace};
 
 /// The initial contents of the settings file, which is lost when the page is closed.
 const SETTINGS: &str = r#"{
@@ -184,7 +184,10 @@ fn initialize_globals(
     file_finder::init(cx);
     project_panel::init(cx);
     search::init(cx);
+    terminal_keybar::init(cx);
+    web_workspace::register_terminal_toolbar_items(cx);
     vim::init(cx);
+    terminal_view::init(cx);
     language_selector::init(cx);
     git_ui::init(cx);
     markdown_preview::init(cx);

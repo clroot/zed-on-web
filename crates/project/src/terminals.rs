@@ -1,4 +1,4 @@
-// The terminal emulator does not build for browsers.
+// Browsers don't launch shells themselves, but have the server do that.
 #![cfg_attr(target_family = "wasm", allow(unused_imports))]
 
 use anyhow::{Context as _, Result, anyhow};
@@ -18,7 +18,6 @@ use std::{
     time::Duration,
 };
 use task::{Shell, ShellBuilder, ShellKind, SpawnInTerminal};
-#[cfg(not(target_family = "wasm"))]
 use terminal::{
     Terminal, TerminalBuilder, TerminalMode, insert_zed_terminal_env,
     terminal_settings::TerminalSettings,
@@ -30,7 +29,6 @@ use util::{
 use crate::{Project, ProjectPath};
 
 pub struct Terminals {
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) local_handles: Vec<WeakEntity<terminal::Terminal>>,
 }
 
@@ -66,16 +64,216 @@ impl Project {
             None
         }
     }
+
+    pub fn terminal_settings<'a>(
+        &'a self,
+        path: &'a Option<PathBuf>,
+        cx: &'a App,
+    ) -> &'a TerminalSettings {
+        let mut settings_location = None;
+        if let Some(path) = path.as_ref()
+            && let Some((worktree, _)) = self.find_worktree(path, cx)
+        {
+            settings_location = Some(SettingsLocation {
+                worktree_id: worktree.read(cx).id(),
+                path: RelPath::empty(),
+            });
+        }
+        TerminalSettings::get(settings_location, cx)
+    }
+
+    fn add_terminal(
+        &mut self,
+        builder: TerminalBuilder,
+        reservation: Option<StagedCommandReservation>,
+        cx: &mut Context<Self>,
+    ) -> Entity<Terminal> {
+        let terminal_handle = cx.new(|cx| builder.subscribe(cx));
+
+        self.terminals
+            .local_handles
+            .push(terminal_handle.downgrade());
+
+        if let Some(reservation) = reservation {
+            terminal_handle.update(cx, |terminal, _| {
+                terminal.hold_until_exit(Box::new(reservation))
+            });
+        }
+        let id = terminal_handle.entity_id();
+        cx.observe_release(&terminal_handle, move |project, _terminal, cx| {
+            let handles = &mut project.terminals.local_handles;
+
+            if let Some(index) = handles
+                .iter()
+                .position(|terminal| terminal.entity_id() == id)
+            {
+                handles.remove(index);
+                cx.notify();
+            }
+        })
+        .detach();
+
+        terminal_handle
+    }
 }
 
 #[cfg(target_family = "wasm")]
 impl Project {
+    pub fn create_terminal_task(
+        &mut self,
+        spawn_task: SpawnInTerminal,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Terminal>>> {
+        let directory = spawn_task.cwd.clone().or_else(|| {
+            self.active_project_directory(cx)
+                .map(|path| path.to_path_buf())
+        });
+        let shell = match spawn_task.command.clone() {
+            Some(program) => Shell::WithArguments {
+                program,
+                args: spawn_task.args.clone(),
+                title_override: None,
+            },
+            None => Shell::System,
+        };
+        let environment = spawn_task.env.clone();
+        self.open_web_terminal(
+            directory,
+            TerminalMode::task(spawn_task),
+            Task::ready(Ok(shell)),
+            environment,
+            cx,
+        )
+    }
+
+    pub fn create_terminal_shell(
+        &mut self,
+        cwd: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Terminal>>> {
+        let worktree_id = cwd
+            .as_ref()
+            .and_then(|path| self.find_worktree(path, cx))
+            .map(|(worktree, _)| worktree.read(cx).id().to_proto());
+        let shell = match &self.remote_client {
+            Some(remote_client) => {
+                let request =
+                    remote_client
+                        .read(cx)
+                        .proto_client()
+                        .request(proto::GetTerminalShell {
+                            project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                            worktree_id,
+                        });
+                cx.background_spawn(async move {
+                    let shell = request
+                        .await
+                        .context("failed to get terminal shell settings from remote server")?
+                        .shell
+                        .context("remote server returned no terminal shell")?;
+                    task::shell_from_proto(shell)
+                        .context("remote server returned an invalid terminal shell")
+                })
+            }
+            None => Task::ready(Ok(Shell::System)),
+        };
+        self.open_web_terminal(
+            cwd,
+            TerminalMode::interactive(),
+            shell,
+            HashMap::default(),
+            cx,
+        )
+    }
+
+    /// The browser's own computer has no shell to offer, so this doesn't differ from
+    /// `create_terminal_shell`.
+    pub fn create_local_terminal(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Terminal>>> {
+        let directory = self
+            .active_project_directory(cx)
+            .map(|path| path.to_path_buf());
+        self.create_terminal_shell(directory, cx)
+    }
+
+    pub fn clone_terminal(
+        &mut self,
+        _: &Entity<Terminal>,
+        cx: &mut Context<Self>,
+        cwd: Option<PathBuf>,
+    ) -> Task<Result<Entity<Terminal>>> {
+        self.create_terminal_shell(cwd, cx)
+    }
+
+    /// Shows a terminal that is already running on the server.
+    pub fn attach_terminal(
+        &mut self,
+        pty_id: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Terminal>>> {
+        self.open_web_terminal(
+            None,
+            TerminalMode::attached(pty_id),
+            Task::ready(Ok(Shell::System)),
+            HashMap::default(),
+            cx,
+        )
+    }
+
+    pub fn terminals(&self) -> impl Iterator<Item = Entity<Terminal>> {
+        self.terminals
+            .local_handles
+            .iter()
+            .filter_map(|terminal| terminal.upgrade())
+    }
+
+    fn open_web_terminal(
+        &mut self,
+        directory: Option<PathBuf>,
+        mode: TerminalMode,
+        shell: Task<Result<Shell>>,
+        environment: HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Terminal>>> {
+        let settings = self.terminal_settings(&directory, cx).clone();
+        cx.spawn(async move |project, cx| {
+            let shell = shell.await?;
+            let builder = project
+                .update(cx, |project, cx| {
+                    let mut env = settings.env;
+                    env.extend(environment);
+                    TerminalBuilder::new(
+                        directory,
+                        mode,
+                        shell,
+                        env,
+                        settings.cursor_shape,
+                        settings.alternate_scroll,
+                        settings.max_scroll_history_lines,
+                        settings.path_hyperlink_regexes,
+                        Duration::from_millis(settings.path_hyperlink_timeout_ms),
+                        true,
+                        cx.entity_id().as_u64(),
+                        cx,
+                        Vec::new(),
+                        project.path_style(cx),
+                    )
+                })?
+                .await?;
+            project.update(cx, |project, cx| project.add_terminal(builder, None, cx))
+        })
+    }
+
     pub fn exec_in_shell(
         &self,
         _command: String,
         _cx: &mut Context<Self>,
     ) -> Task<Result<smol::process::Command>> {
-        Task::ready(Err(anyhow!("running shell commands is not supported in browsers")))
+        Task::ready(Err(anyhow!(
+            "running shell commands is not supported in browsers"
+        )))
     }
 }
 
@@ -529,23 +727,6 @@ impl Project {
         })
     }
 
-    pub fn terminal_settings<'a>(
-        &'a self,
-        path: &'a Option<PathBuf>,
-        cx: &'a App,
-    ) -> &'a TerminalSettings {
-        let mut settings_location = None;
-        if let Some(path) = path.as_ref()
-            && let Some((worktree, _)) = self.find_worktree(path, cx)
-        {
-            settings_location = Some(SettingsLocation {
-                worktree_id: worktree.read(cx).id(),
-                path: RelPath::empty(),
-            });
-        }
-        TerminalSettings::get(settings_location, cx)
-    }
-
     pub fn exec_in_shell(
         &self,
         command: String,
@@ -630,40 +811,6 @@ impl Project {
         } else {
             Task::ready(None).shared()
         }
-    }
-
-    fn add_terminal(
-        &mut self,
-        builder: TerminalBuilder,
-        reservation: Option<StagedCommandReservation>,
-        cx: &mut Context<Self>,
-    ) -> Entity<Terminal> {
-        let terminal_handle = cx.new(|cx| builder.subscribe(cx));
-
-        self.terminals
-            .local_handles
-            .push(terminal_handle.downgrade());
-
-        if let Some(reservation) = reservation {
-            terminal_handle.update(cx, |terminal, _| {
-                terminal.hold_until_exit(Box::new(reservation))
-            });
-        }
-        let id = terminal_handle.entity_id();
-        cx.observe_release(&terminal_handle, move |project, _terminal, cx| {
-            let handles = &mut project.terminals.local_handles;
-
-            if let Some(index) = handles
-                .iter()
-                .position(|terminal| terminal.entity_id() == id)
-            {
-                handles.remove(index);
-                cx.notify();
-            }
-        })
-        .detach();
-
-        terminal_handle
     }
 
     fn spawn_remote_terminal(

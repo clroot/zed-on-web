@@ -13,20 +13,23 @@ name = "zed_web_server"
 path = "src/main.rs"
 
 [dependencies]
+alacritty_terminal.workspace = true
 anyhow.workspace = true
 axum = { version = "0.6", features = ["ws"] }
 clap.workspace = true
 env_logger.workspace = true
 futures.workspace = true
+libc.workspace = true
 log.workspace = true
 serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tower-http = { workspace = true, features = ["fs", "set-header"] }
+uuid = { workspace = true, features = ["v4"] }
+web_transport.workspace = true
 
 [dev-dependencies]
 async-tungstenite = { workspace = true, features = ["tokio-runtime"] }
 proto.workspace = true
-serde_json.workspace = true
-web_transport = { path = "../web_transport" }

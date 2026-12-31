@@ -129,6 +129,8 @@ pub struct TerminalView {
     // Explicit override for whether workspace-specific context menu actions are shown.
     // When `None`, visibility is derived from `mode` (hidden for embedded terminals).
     show_workspace_actions: Option<bool>,
+    /// Whether to treat the next key as if Control was held, for keyboards without that key.
+    is_control_latched: bool,
     blinking_terminal_enabled: bool,
     needs_serialize: bool,
     custom_title: Option<String>,
@@ -270,6 +272,7 @@ impl TerminalView {
             content_top_padding: Rems::ZERO,
             read_only: false,
             show_workspace_actions: None,
+            is_control_latched: false,
             workspace_id,
             show_breadcrumbs: TerminalSettings::get_global(cx).toolbar.breadcrumbs,
             scroll_handle,
@@ -425,9 +428,41 @@ impl TerminalView {
     /// Commits (sends) the given text to the PTY. Called by InputHandler::replace_text_in_range.
     pub(crate) fn commit_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if !self.read_only && !text.is_empty() {
+            let mut characters = text.chars();
+            if self.is_control_latched
+                && let (Some(character), None) = (characters.next(), characters.next())
+            {
+                let keystroke = Keystroke {
+                    key: character.to_lowercase().collect(),
+                    ..Keystroke::default()
+                };
+                if self.process_keystroke(&keystroke, cx) {
+                    return;
+                }
+            }
             self.terminal.update(cx, |term, _| {
                 term.input(text.to_string().into_bytes());
             });
+        }
+    }
+
+    pub fn is_control_latched(&self) -> bool {
+        self.is_control_latched
+    }
+
+    pub fn set_control_latched(&mut self, is_latched: bool, cx: &mut Context<Self>) {
+        self.is_control_latched = is_latched;
+        cx.notify();
+    }
+
+    /// Handles a key that was pressed somewhere other than on the keyboard.
+    pub fn press_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        self.clear_bell(cx);
+        self.blink_manager.update(cx, BlinkManager::pause_blinking);
+        if !self.process_keystroke(keystroke, cx)
+            && let Some(text) = &keystroke.key_char
+        {
+            self.commit_text(text, cx);
         }
     }
 
@@ -1306,6 +1341,13 @@ impl TerminalView {
         if self.read_only && !self.terminal.read(cx).vi_mode_enabled() {
             return false;
         }
+        let controlled_keystroke = self.is_control_latched.then(|| {
+            self.set_control_latched(false, cx);
+            let mut keystroke = keystroke.clone();
+            keystroke.modifiers.control = true;
+            keystroke
+        });
+        let keystroke = controlled_keystroke.as_ref().unwrap_or(keystroke);
         let (handled, vi_mode_enabled) = self.terminal.update(cx, |term, cx| {
             (
                 term.try_keystroke(keystroke, TerminalSettings::get_global(cx).option_as_meta),
@@ -1325,6 +1367,7 @@ impl TerminalView {
         self.pause_cursor_blinking(window, cx);
 
         if event.prefer_character_input
+            && !self.is_control_latched
             && event.keystroke.key_char.is_some()
             && !self.terminal.read(cx).vi_mode_enabled()
         {
@@ -2531,6 +2574,52 @@ mod tests {
         let initial_font_size = buffer_font_size(&cx);
         zoom_scroll(position, 1., &mut cx);
         assert_eq!(buffer_font_size(&cx), initial_font_size);
+    }
+
+    #[gpui::test]
+    async fn pressed_keys_and_latched_control_reach_terminal(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, true, false, cx);
+        let press = |key: &str, text: Option<&str>, cx: &mut TestAppContext| {
+            let keystroke = Keystroke {
+                key: key.into(),
+                key_char: text.map(Into::into),
+                ..Keystroke::default()
+            };
+            terminal_view.update(cx, |view, cx| view.press_key(&keystroke, cx));
+            terminal
+                .update(cx, |terminal, _| terminal.take_input_log())
+                .concat()
+        };
+
+        for (key, expected) in [
+            ("escape", "\x1b"),
+            ("tab", "\t"),
+            ("up", "\x1b[A"),
+            ("down", "\x1b[B"),
+            ("left", "\x1b[D"),
+            ("right", "\x1b[C"),
+        ] {
+            assert_eq!(press(key, None, cx), expected.as_bytes(), "{key}");
+        }
+        for text in ["/", "|", "~"] {
+            assert_eq!(press(text, Some(text), cx), text.as_bytes());
+        }
+
+        terminal_view.update(cx, |view, cx| view.set_control_latched(true, cx));
+        assert_eq!(press("c", Some("c"), cx), b"\x03");
+        assert_eq!(press("c", Some("c"), cx), b"c");
+
+        // Touch keyboards insert text instead of reporting keys.
+        terminal_view.update(cx, |view, cx| {
+            view.set_control_latched(true, cx);
+            view.commit_text("d", cx);
+            assert!(!view.is_control_latched());
+            view.commit_text("d", cx);
+        });
+        let input_log = terminal.update(cx, |terminal, _| terminal.take_input_log());
+        assert_eq!(input_log.concat(), b"\x04d");
     }
 
     #[gpui::test]

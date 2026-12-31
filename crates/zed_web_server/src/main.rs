@@ -1,4 +1,6 @@
 mod authentication;
+mod pty_bridge;
+mod pty_manager;
 mod remote_server;
 mod rpc_bridge;
 
@@ -29,6 +31,7 @@ use tower_http::{
 };
 
 use authentication::Authentication;
+use pty_manager::PtyManager;
 use remote_server::{RemoteServer, SessionRequest};
 use rpc_bridge::RpcBridge;
 
@@ -63,6 +66,7 @@ struct Arguments {
 struct AppState {
     configuration: Arc<Configuration>,
     rpc_bridge: Option<Arc<RpcBridge>>,
+    pty_manager: Option<Arc<PtyManager>>,
 }
 
 /// What the client needs to know to open the workspace.
@@ -126,6 +130,9 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    let pty_manager = workspace_path
+        .as_ref()
+        .map(|path| Arc::new(PtyManager::new(PathBuf::from(path))));
     let state = AppState {
         configuration: Arc::new(Configuration {
             workspace_path,
@@ -135,6 +142,7 @@ async fn main() -> Result<()> {
             arch: std::env::consts::ARCH,
         }),
         rpc_bridge: rpc_bridge.clone(),
+        pty_manager: pty_manager.clone(),
     };
 
     let server =
@@ -156,6 +164,9 @@ async fn main() -> Result<()> {
         result = server => result.context("server failed"),
         result = wait_for_shutdown_signal() => result,
     };
+    if let Some(pty_manager) = pty_manager {
+        pty_manager.close_all().await;
+    }
     if let Some(rpc_bridge) = rpc_bridge {
         rpc_bridge.stop().await?;
     }
@@ -185,13 +196,12 @@ fn router(dist_dir: &Path, authentication: Arc<Authentication>, state: AppState)
     let static_files =
         ServeDir::new(dist_dir).fallback(ServeFile::new(dist_dir.join("index.html")));
     let websockets = Router::new()
-        .route(
-            "/ws/rpc",
-            get(upgrade_rpc_websocket).route_layer(from_fn_with_state(
-                authentication.clone(),
-                authentication::require_trusted_host,
-            )),
-        )
+        .route("/ws/rpc", get(upgrade_rpc_websocket))
+        .route("/ws/pty", get(upgrade_pty_websocket))
+        .route_layer(from_fn_with_state(
+            authentication.clone(),
+            authentication::require_trusted_host,
+        ))
         .route("/ws", get(upgrade_echo_websocket))
         .route_layer(from_fn(authentication::require_same_origin));
     let protected_routes = Router::new()
@@ -237,16 +247,30 @@ async fn upgrade_rpc_websocket(
         None => SessionRequest::Shared,
     };
     let Some(rpc_bridge) = state.rpc_bridge else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Start zed_web_server with --workspace to use this endpoint",
-        )
-            .into_response();
+        return missing_workspace();
     };
     upgrade
         .max_message_size(MAXIMUM_RPC_MESSAGE_SIZE)
         .max_frame_size(MAXIMUM_RPC_MESSAGE_SIZE)
         .on_upgrade(|socket| async move { rpc_bridge.serve(socket, session).await })
+}
+
+async fn upgrade_pty_websocket(
+    State(state): State<AppState>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let Some(pty_manager) = state.pty_manager else {
+        return missing_workspace();
+    };
+    upgrade.on_upgrade(|socket| pty_bridge::serve(socket, pty_manager))
+}
+
+fn missing_workspace() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Start zed_web_server with --workspace to use this endpoint",
+    )
+        .into_response()
 }
 
 async fn upgrade_echo_websocket(upgrade: WebSocketUpgrade) -> Response {

@@ -94,6 +94,7 @@ snippet.workspace = true
 snippet_provider.workspace = true
 sum_tree.workspace = true
 task.workspace = true
+terminal.workspace = true
 tempfile.workspace = true
 text.workspace = true
 toml.workspace = true
@@ -113,7 +114,6 @@ ztracing.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 smol.workspace = true
-terminal.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 web_smol.workspace = true

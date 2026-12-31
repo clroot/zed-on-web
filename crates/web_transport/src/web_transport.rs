@@ -1,5 +1,8 @@
 //! Zed's remote server protocol over a message transport that works in browsers.
 
+#[cfg(target_family = "wasm")]
+mod pty_client;
+mod pty_protocol;
 mod remote_buffer;
 mod rpc_session;
 #[cfg(target_family = "wasm")]
@@ -7,6 +10,12 @@ mod websocket_channel;
 #[cfg(target_family = "wasm")]
 mod websocket_client;
 
+#[cfg(target_family = "wasm")]
+pub use pty_client::{PtyClient, PtyEvent, PtyRequest, list_ptys};
+pub use pty_protocol::{
+    PTY_SCROLLBACK_CAPACITY, PtyClientMessage, PtyCommand, PtyDescription, PtyServerMessage,
+    PtySize,
+};
 pub use remote_buffer::{RemoteBuffer, TextEdit};
 pub use rpc_session::{Attachment, IncomingMessage, RpcSession};
 #[cfg(target_family = "wasm")]

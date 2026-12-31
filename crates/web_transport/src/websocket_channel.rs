@@ -63,7 +63,7 @@ pub fn wait(duration: Duration) -> impl Future<Output = ()> + Send + 'static {
     receiver.map(drop)
 }
 
-async fn open(url: &str) -> Result<(Socket, mpsc::UnboundedReceiver<SocketEvent>)> {
+pub(crate) async fn open(url: &str) -> Result<(Socket, mpsc::UnboundedReceiver<SocketEvent>)> {
     let (socket, mut events) = Socket::open(url)?;
     let mut timeout = pin!(sleep(CONNECT_TIMEOUT).fuse());
     select_biased! {
@@ -73,7 +73,7 @@ async fn open(url: &str) -> Result<(Socket, mpsc::UnboundedReceiver<SocketEvent>
                 bail!("could not reach the server (code {code})")
             }
             SocketEvent::Closed { reason, .. } => bail!("could not reach the server: {reason}"),
-            SocketEvent::Message(_) => bail!("received a message before the socket was open"),
+            SocketEvent::Message(_) | SocketEvent::Text(_) => bail!("received a message before the socket was open"),
         },
         _ = timeout => bail!("timed out connecting to the server"),
     }
@@ -89,6 +89,10 @@ async fn forward(
         let message = select_biased! {
             event = events.next() => match event.context("the socket has no more events")? {
                 SocketEvent::Opened => continue,
+                SocketEvent::Text(_) => {
+                    log::warn!("ignoring a WebSocket message that is not binary");
+                    continue;
+                }
                 SocketEvent::Message(bytes) => WebSocketMessage::Binary(bytes),
                 SocketEvent::Closed { code, reason } => WebSocketMessage::Closed { code, reason },
             },

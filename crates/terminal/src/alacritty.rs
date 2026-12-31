@@ -2,13 +2,22 @@
 use std::num::NonZeroU32;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::{borrow::Cow, io, ops::RangeInclusive, path::PathBuf, sync::Arc};
+#[cfg(not(target_family = "wasm"))]
+use std::{borrow::Cow, io, path::PathBuf};
+use std::{ops::RangeInclusive, sync::Arc};
 
 mod hyperlinks;
+#[cfg(target_family = "wasm")]
+mod web_pty;
 
+#[cfg(not(target_family = "wasm"))]
 use alacritty_terminal::{
-    event::{Event as AlacTermEvent, EventListener, Notify, WindowSize},
+    event::Notify,
     event_loop::{EventLoop, Msg, Notifier},
+    tty,
+};
+use alacritty_terminal::{
+    event::{Event as AlacTermEvent, EventListener, WindowSize},
     grid::{Dimensions, Grid, GridIterator, Row, Scroll as AlacScroll},
     index::{Boundary, Column, Direction as AlacDirection, Line, Point as AlacPoint},
     selection::{
@@ -21,31 +30,36 @@ use alacritty_terminal::{
         cell::{Cell as AlacCell, Flags, Hyperlink as AlacHyperlink},
         search::{Match, RegexIter, RegexSearch},
     },
-    tty,
     vi_mode::{ViModeCursor, ViMotion as AlacViMotion},
     vte::ansi::{
         ClearMode, CursorShape as AlacCursorShape, CursorStyle as AlacCursorStyle,
         NamedPrivateMode, PrivateMode,
     },
 };
+#[cfg(not(target_family = "wasm"))]
 use anyhow::{Context as _, Result};
 use futures::channel::mpsc::UnboundedSender;
 use util::paths::PathStyle;
-use vte::ansi::{Handler, Processor, Rgb, StdSyncHandler};
+use vte::ansi::{Handler, Processor, Rgb};
 #[cfg(target_os = "windows")]
 use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
 
 use crate::{
     Cell, Color, Content, Cursor, CursorShape, GridLinesChange, HoveredWord, Hyperlink,
     HyperlinkData, IndexedCell, Modes, Point, PtyEvent, Range, RenderableCells, Scroll, Search,
-    Selection, SelectionRange, SelectionSide, SelectionType, TerminalBackendEvent, TerminalBounds,
-    ViMotion,
-    pty_info::ProcessIdGetter,
+    Selection, SelectionRange, SelectionSide, SelectionType, SyncHandler, TerminalBackendEvent,
+    TerminalBounds, ViMotion,
     terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape},
 };
 
-pub(super) use hyperlinks::{HyperlinkMatch, RegexSearches};
+#[cfg(not(target_family = "wasm"))]
+use crate::pty_info::ProcessIdGetter;
 
+pub(super) use hyperlinks::{HyperlinkMatch, RegexSearches};
+#[cfg(target_family = "wasm")]
+pub(super) use web_pty::{PtySender, open_pty};
+
+#[cfg(not(target_family = "wasm"))]
 pub(super) type AlacrittyPty = tty::Pty;
 pub(super) type AlacrittyTerm = Term<ZedListener>;
 pub(super) type AlacrittyTermConfig = Config;
@@ -85,10 +99,12 @@ impl From<&AlacrittyPty> for ProcessIdGetter {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(super) struct PtySender {
     notifier: Notifier,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl PtySender {
     pub(super) fn notify(&self, input: impl Into<Cow<'static, [u8]>>) {
         self.notifier.notify(input);
@@ -156,11 +172,12 @@ pub(super) fn apply_config(term: &AlacrittyTermLock, config: &AlacrittyTermConfi
     term.lock().set_options(config.clone());
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 pub(super) fn current_child_signal_mask() -> io::Result<tty::SignalMask> {
     tty::SignalMask::current()
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn pty_options(
     shell: Option<(String, Vec<String>)>,
     working_directory: Option<PathBuf>,
@@ -180,6 +197,7 @@ pub(super) fn pty_options(
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn open_pty(
     options: &tty::Options,
     bounds: TerminalBounds,
@@ -211,6 +229,7 @@ pub(super) fn new_term(
     Arc::new(FairMutex::new(term))
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn spawn_event_loop(
     term: Arc<AlacrittyTermLock>,
     events_tx: UnboundedSender<PtyEvent>,
@@ -266,7 +285,7 @@ pub(super) fn renderable_cells(term: &AlacrittyTerm) -> RenderableCells<'_> {
 }
 
 /// Feeds output that doesn't come through the PTY event loop into a terminal.
-pub(super) struct OutputParser(Processor<StdSyncHandler>);
+pub(super) struct OutputParser(Processor<SyncHandler>);
 
 impl OutputParser {
     pub(super) fn new() -> Self {
@@ -275,6 +294,17 @@ impl OutputParser {
 
     pub(super) fn advance(&mut self, term: &mut AlacrittyTerm, bytes: &[u8]) {
         self.0.advance(term, bytes);
+    }
+
+    /// How long to wait for the end of a synchronized update before calling `stop_sync`.
+    #[cfg(target_family = "wasm")]
+    pub(super) fn remaining_sync_time(&self) -> Option<std::time::Duration> {
+        self.0.sync_timeout().remaining_time()
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(super) fn stop_sync(&mut self, term: &mut AlacrittyTerm) {
+        self.0.stop_sync(term);
     }
 }
 
@@ -372,6 +402,7 @@ impl From<AlacTermEvent> for TerminalBackendEvent {
             AlacTermEvent::Wakeup => Self::Wakeup,
             AlacTermEvent::Bell => Self::Bell,
             AlacTermEvent::Exit => Self::Exit,
+            #[cfg(not(target_family = "wasm"))]
             AlacTermEvent::ChildExit(status) => Self::ChildExit(status),
         }
     }

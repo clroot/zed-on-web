@@ -614,6 +614,20 @@ dependencies = [
 [[package]]
 name = "alacritty_terminal"
 version = "0.26.1-dev"
+dependencies = [
+ "base64 0.22.1",
+ "bitflags 2.13.2",
+ "log",
+ "parking_lot",
+ "regex-automata",
+ "serde",
+ "unicode-width 0.2.3",
+ "vte",
+]
+
+[[package]]
+name = "alacritty_terminal"
+version = "0.26.1-dev"
 source = "git+https://github.com/zed-industries/alacritty?rev=4c129667ce56611becdc82de6e28218c80e2e88f#4c129667ce56611becdc82de6e28218c80e2e88f"
 dependencies = [
  "base64 0.22.1",
@@ -7251,7 +7265,6 @@ dependencies = [
  "ui",
  "unindent",
  "util",
- "vte",
  "watch",
  "workspace",
  "zed_actions",
@@ -18784,7 +18797,8 @@ dependencies = [
 name = "terminal"
 version = "0.1.0"
 dependencies = [
- "alacritty_terminal",
+ "alacritty_terminal 0.26.1-dev",
+ "alacritty_terminal 0.26.1-dev (git+https://github.com/zed-industries/alacritty?rev=4c129667ce56611becdc82de6e28218c80e2e88f)",
  "anyhow",
  "async-channel 2.5.0",
  "collections",
@@ -18812,6 +18826,8 @@ dependencies = [
  "util",
  "util_macros",
  "vte",
+ "web-time",
+ "web_transport",
  "windows 0.62.2",
 ]
 
@@ -18862,6 +18878,7 @@ dependencies = [
  "theme_settings",
  "ui",
  "util",
+ "web-time",
  "workspace",
  "zed_actions",
 ]
@@ -21297,6 +21314,8 @@ dependencies = [
  "log",
  "proto",
  "rand 0.9.4",
+ "serde",
+ "serde_json",
  "text",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -23705,6 +23724,8 @@ dependencies = [
  "session",
  "settings",
  "svg_preview",
+ "terminal",
+ "terminal_view",
  "theme",
  "theme_settings",
  "time",
@@ -23726,12 +23747,14 @@ dependencies = [
 name = "zed_web_server"
 version = "0.1.0"
 dependencies = [
+ "alacritty_terminal 0.26.1-dev (git+https://github.com/zed-industries/alacritty?rev=4c129667ce56611becdc82de6e28218c80e2e88f)",
  "anyhow",
  "async-tungstenite",
  "axum",
  "clap",
  "env_logger 0.11.8",
  "futures 0.3.34",
+ "libc",
  "log",
  "proto",
  "serde",
@@ -23740,6 +23763,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower-http 0.4.4",
+ "uuid",
  "web_transport",
 ]
 

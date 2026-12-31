@@ -21,21 +21,18 @@ doctest = false
 
 [dependencies]
 async-channel.workspace = true
-alacritty_terminal.workspace = true
 anyhow.workspace = true
 collections.workspace = true
 futures.workspace = true
 futures-lite.workspace = true
 gpui.workspace = true
 itertools.workspace = true
-libc.workspace = true
 log.workspace = true
 regex.workspace = true
 release_channel.workspace = true
 schemars.workspace = true
 serde.workspace = true
 settings.workspace = true
-sysinfo.workspace = true
 task.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
@@ -44,8 +41,19 @@ url.workspace = true
 util.workspace = true
 urlencoding.workspace = true
 vte.workspace = true
+web-time.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+alacritty_terminal.workspace = true
+libc.workspace = true
+sysinfo.workspace = true
+
+# Cargo rejects a dependency whose source depends on the target, unless its name does too.
+[target.'cfg(target_family = "wasm")'.dependencies]
+web_alacritty_terminal = { package = "alacritty_terminal", path = "../../vendor/alacritty_terminal" }
+web_transport.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

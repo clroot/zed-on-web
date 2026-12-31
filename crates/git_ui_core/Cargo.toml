@@ -38,6 +38,7 @@ remote_connection.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
+terminal.workspace = true
 ui.workspace = true
 util.workspace = true
 watch.workspace = true
@@ -45,12 +46,6 @@ workspace.workspace = true
 zed_actions.workspace = true
 zeroize.workspace = true
 ztracing.workspace = true
-
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-terminal.workspace = true
-
-[target.'cfg(target_family = "wasm")'.dependencies]
-vte.workspace = true
 
 [dev-dependencies]
 ctor.workspace = true

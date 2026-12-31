@@ -21,9 +21,11 @@ use gpui::{
 use project::Project;
 use project_panel::ProjectPanel;
 use search::{BufferSearchBar, project_search::ProjectSearchBar};
+use terminal_view::terminal_panel::TerminalPanel;
 use util::ResultExt as _;
 use workspace::{
-    AppState, CloseWindow, MultiWorkspace, NewWindow, Open, Pane, Panel, Reload, Workspace,
+    AppState, CloseWindow, MultiWorkspace, NewWindow, Open, Pane, PaneSearchBarCallbacks, Panel,
+    Reload, Workspace,
 };
 
 use crate::{
@@ -31,6 +33,7 @@ use crate::{
     open_files::OpenFiles,
     remote_project,
     status_items::{BranchStatus, ConnectionStatus, RestrictedModeStatus},
+    terminal_keybar::{TerminalKeybar, TerminalKeybarButton},
     validation_view::ValidationView,
 };
 
@@ -119,6 +122,7 @@ fn initialize_status_bar(
     let active_buffer_language =
         cx.new(|_| language_selector::ActiveBufferLanguage::new(workspace));
     let cursor_position = cx.new(|_| go_to_line::cursor_position::CursorPosition::new(workspace));
+    let terminal_keybar_button = cx.new(TerminalKeybarButton::new);
     let vim_mode_indicator = cx.new(|cx| vim::ModeIndicator::new(window, cx));
     workspace.status_bar().update(cx, |status_bar, cx| {
         status_bar.add_left_item(search_button, window, cx);
@@ -131,6 +135,7 @@ fn initialize_status_bar(
         status_bar.add_right_item(restricted_mode_status, window, cx);
         status_bar.add_right_item(active_buffer_language, window, cx);
         status_bar.add_right_item(cursor_position, window, cx);
+        status_bar.add_right_item(terminal_keybar_button, window, cx);
         status_bar.add_right_item(vim_mode_indicator, window, cx);
     });
 }
@@ -168,6 +173,23 @@ fn initialize_pane(
         toolbar.add_item(solo_diff_git_toolbar, window, cx);
         let commit_view_toolbar = cx.new(|_| CommitViewToolbar::new());
         toolbar.add_item(commit_view_toolbar, window, cx);
+        let terminal_keybar = cx.new(TerminalKeybar::new);
+        toolbar.add_item(terminal_keybar, window, cx);
+    });
+}
+
+/// Adds what the toolbars of the terminal panel show, which it creates itself.
+pub fn register_terminal_toolbar_items(cx: &mut App) {
+    cx.set_global(PaneSearchBarCallbacks {
+        setup_search_bar: |languages, toolbar, window, cx| {
+            toolbar.update(cx, |toolbar, cx| {
+                let search_bar = cx.new(|cx| BufferSearchBar::new(languages, window, cx));
+                toolbar.add_item(search_bar, window, cx);
+                let terminal_keybar = cx.new(TerminalKeybar::new);
+                toolbar.add_item(terminal_keybar, window, cx);
+            });
+        },
+        wrap_div_with_search_actions: search::buffer_search::register_pane_search_actions,
     });
 }
 
@@ -175,12 +197,50 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<R
     cx.spawn_in(window, async move |workspace, cx| {
         let project_panel = ProjectPanel::load(workspace.clone(), cx.clone());
         let git_panel = GitPanel::load(workspace.clone(), cx.clone());
+        let terminal_panel = TerminalPanel::load(workspace.clone(), cx.clone());
         futures::join!(
             add_panel_when_ready(project_panel, workspace.clone(), cx.clone()),
             add_panel_when_ready(git_panel, workspace.clone(), cx.clone()),
+            add_panel_when_ready(terminal_panel, workspace.clone(), cx.clone()),
         );
-        workspace.update(cx, |workspace, cx| workspace.finish_dock_restoration(cx))
+        workspace.update(cx, |workspace, cx| workspace.finish_dock_restoration(cx))?;
+        restore_terminals(&workspace, cx)
+            .await
+            .context("could not restore the terminals")
+            .log_err();
+        Ok(())
     })
+}
+
+/// Shows the terminals that were left running when the page was closed or lost its session.
+async fn restore_terminals(
+    workspace: &WeakEntity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let ptys = web_transport::list_ptys().await?;
+    if ptys.is_empty() {
+        return Ok(());
+    }
+    let terminal_panel = workspace
+        .read_with(cx, |workspace, cx| workspace.panel::<TerminalPanel>(cx))?
+        .context("there is no terminal panel")?;
+    for pty in ptys {
+        let attaching = terminal_panel.update_in(cx, |terminal_panel, window, cx| {
+            terminal_panel.attach_terminal(pty.pty_id, window, cx)
+        })?;
+        attaching.await.log_err();
+    }
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_panel::<TerminalPanel>(window, cx)
+    })
+}
+
+/// Keeps the terminals running for the workspace that replaces this one.
+fn detach_terminals(workspace: &Workspace, cx: &mut App) {
+    let terminals = workspace.project().read(cx).terminals().collect::<Vec<_>>();
+    for terminal in terminals {
+        terminal.update(cx, |terminal, _| terminal.detach_pty());
+    }
 }
 
 async fn add_panel_when_ready(
@@ -222,6 +282,7 @@ pub async fn reopen(workspace: &WeakEntity<Workspace>, cx: &mut AsyncWindowConte
     let project = remote_project::open(&configuration, path, &app_state, cx).await?;
     // Captured as late as possible, because the editors stay usable in the meantime.
     let open_files = workspace.read_with(cx, OpenFiles::capture)?;
+    workspace.update(cx, |workspace, cx| detach_terminals(workspace, cx))?;
     let workspace = cx.update(|window, cx| {
         let multi_workspace =
             window.replace_root(cx, |window, cx| build(project, app_state, window, cx));

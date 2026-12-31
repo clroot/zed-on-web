@@ -167,6 +167,9 @@ impl Connection {
                             log::error!("failed to handle a message from the server: {error:#}");
                         }
                     }
+                    SocketEvent::Text(_) => {
+                        log::warn!("ignoring a text message on the RPC connection");
+                    }
                     SocketEvent::Closed { code: CLOSE_CODE_REPLACED, .. } => {
                         return Ok(Disconnection::Replaced);
                     }
@@ -201,6 +204,7 @@ impl Connection {
 pub(crate) enum SocketEvent {
     Opened,
     Message(Vec<u8>),
+    Text(String),
     Closed { code: u16, reason: String },
 }
 
@@ -223,8 +227,11 @@ impl Socket {
         let on_open = event_callback(&sender, |_: Event| Some(SocketEvent::Opened));
         let on_message = event_callback(&sender, |event: MessageEvent| {
             let data = event.data();
+            if let Some(text) = data.as_string() {
+                return Some(SocketEvent::Text(text));
+            }
             let Some(buffer) = data.dyn_ref::<js_sys::ArrayBuffer>() else {
-                log::warn!("ignoring a WebSocket message that is not binary");
+                log::warn!("ignoring a WebSocket message of an unknown type");
                 return None;
             };
             Some(SocketEvent::Message(
@@ -255,6 +262,13 @@ impl Socket {
     pub(crate) fn send(&self, message: &[u8]) -> Result<()> {
         self.socket
             .send_with_u8_array(message)
+            .map_err(describe_error)
+            .context("could not send a message")
+    }
+
+    pub(crate) fn send_text(&self, message: &str) -> Result<()> {
+        self.socket
+            .send_with_str(message)
             .map_err(describe_error)
             .context("could not send a message")
     }

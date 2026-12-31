@@ -18,6 +18,8 @@ clock.workspace = true
 futures.workspace = true
 log.workspace = true
 proto.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 text.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]

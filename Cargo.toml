@@ -264,8 +264,8 @@ members = [
     "tooling/perf",
     "tooling/xtask",
 ]
-# A copy of the git dependency with the changes it needs to build for browsers.
-exclude = ["vendor/lsp-types"]
+# Copies of the git dependencies with the changes they need to build for browsers.
+exclude = ["vendor/alacritty_terminal", "vendor/lsp-types"]
 default-members = ["crates/zed"]
 
 [workspace.package]
@@ -528,6 +528,7 @@ sum_tree = { package = "gpui_sum_tree", git = "https://github.com/zed-industries
 
 agent-client-protocol = { version = "=5.10.0", features = ["schemars", "unstable", "unstable_protocol_v2"] }
 aho-corasick = "1.1"
+# Browsers use `vendor/alacritty_terminal` instead, which has to be updated together with `rev`.
 alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev = "4c129667ce56611becdc82de6e28218c80e2e88f" }
 any_vec = "0.14"
 anyhow = "1.0.86"

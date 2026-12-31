@@ -1,10 +1,21 @@
+#[cfg(target_family = "wasm")]
+extern crate web_alacritty_terminal as alacritty_terminal;
+
 mod mappings;
 
 mod alacritty;
+#[cfg(target_family = "wasm")]
+mod exit_status;
+#[cfg(not(target_family = "wasm"))]
 mod pty_info;
+#[cfg(target_family = "wasm")]
+#[path = "web_pty_info.rs"]
+mod pty_info;
+#[cfg(target_family = "wasm")]
+mod sync_handler;
 pub mod terminal_settings;
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 use anyhow::Context as _;
 use anyhow::{Result, bail};
 use futures_lite::future::yield_now;
@@ -23,6 +34,8 @@ use mappings::mouse::{
 
 use async_channel::{Receiver, Sender};
 use collections::{HashMap, VecDeque};
+#[cfg(target_family = "wasm")]
+pub use exit_status::ExitStatus;
 use futures::StreamExt;
 use pty_info::{ProcessIdGetter, PtyProcessInfo};
 use serde::{Deserialize, Serialize};
@@ -34,6 +47,8 @@ use util::{ResultExt as _, paths::PathStyle, truncate_and_trailoff};
 
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
+#[cfg(not(target_family = "wasm"))]
+pub use std::process::ExitStatus;
 use std::{
     any::Any,
     borrow::Cow,
@@ -42,16 +57,18 @@ use std::{
     fmt::{self, Display, Formatter},
     ops::{BitOr, BitOrAssign, Deref, Range as StdRange},
     path::{Path, PathBuf},
-    process::ExitStatus,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 use thiserror::Error;
-use vte::ansi::{Attr, Handler, Processor, StdSyncHandler};
+#[cfg(not(target_family = "wasm"))]
+use vte::ansi::StdSyncHandler as SyncHandler;
+use vte::ansi::{Attr, Handler, Processor};
 pub use vte::ansi::{Color, NamedColor, Rgb};
+use web_time::Instant;
 
 use gpui::{
     App, AppContext as _, BackgroundExecutor, Bounds, ClipboardItem, Context, EventEmitter, Hsla,
@@ -59,7 +76,7 @@ use gpui::{
     Point as GpuiPoint, Rgba, ScrollEvent, Size, Task, TouchPhase, Window, actions, black, px,
 };
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 use crate::alacritty::current_child_signal_mask;
 use crate::alacritty::{
     AlacrittyCell, AlacrittyGridIterator, AlacrittyHyperlink, AlacrittySearch, AlacrittyTerm,
@@ -67,15 +84,18 @@ use crate::alacritty::{
     append_text_to_term, apply_config, clear_saved_screen, content_text, cursor_blinking,
     cursor_line, display_offset, display_only_term_config, find_from_terminal_point,
     full_content_range, history_size, last_non_empty_lines, make_content, new_term, open_pty,
-    palette_color, pty_options, pty_term_config, renderable_cells, resize, screen_lines,
-    scroll_display, scroll_to_point, search_matches, selection_text, set_default_cursor_style,
-    set_selection as set_term_selection, shrink_to_used, spawn_event_loop,
-    toggle_vi_mode as toggle_term_vi_mode, total_lines, update_selection as update_term_selection,
-    update_selection_to_vi_cursor, update_vi_cursor_for_scroll, used_lines, vi_goto_point,
-    vi_motion,
+    palette_color, pty_term_config, renderable_cells, resize, screen_lines, scroll_display,
+    scroll_to_point, search_matches, selection_text, set_default_cursor_style,
+    set_selection as set_term_selection, shrink_to_used, toggle_vi_mode as toggle_term_vi_mode,
+    total_lines, update_selection as update_term_selection, update_selection_to_vi_cursor,
+    update_vi_cursor_for_scroll, used_lines, vi_goto_point, vi_motion,
 };
+#[cfg(not(target_family = "wasm"))]
+use crate::alacritty::{pty_options, spawn_event_loop};
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
+#[cfg(target_family = "wasm")]
+use crate::sync_handler::SyncHandler;
 
 /// Process-wide flag set by headless hosts (e.g. the eval CLI) that have no
 /// controlling TTY. In such sandboxes PTY allocation and acquiring a
@@ -197,14 +217,14 @@ pub struct ParsedAnsiText {
 
 pub fn parse_ansi_text(input: &[u8]) -> ParsedAnsiText {
     let mut handler = StyledAnsiTextHandler::default();
-    let mut processor = Processor::<StdSyncHandler>::default();
+    let mut processor = Processor::<SyncHandler>::default();
     processor.advance(&mut handler, input);
     handler.finish()
 }
 
 pub fn strip_ansi_text(input: &[u8]) -> String {
     let mut handler = PlainAnsiTextHandler::default();
-    let mut processor = Processor::<StdSyncHandler>::default();
+    let mut processor = Processor::<SyncHandler>::default();
     processor.advance(&mut handler, input);
     handler.text
 }
@@ -939,6 +959,10 @@ pub enum MouseInputMode {
 enum TerminalModeKind {
     Interactive,
     InteractiveWithCompletion(Sender<Option<ExitStatus>>),
+    #[cfg(target_family = "wasm")]
+    Attached {
+        pty_id: String,
+    },
     Task {
         state: TaskState,
         completion_tx: Sender<Option<ExitStatus>>,
@@ -954,6 +978,12 @@ impl TerminalMode {
     /// Creates an interactive terminal that reports when its shell exits.
     pub fn interactive_with_completion(completion_tx: Sender<Option<ExitStatus>>) -> Self {
         Self(TerminalModeKind::InteractiveWithCompletion(completion_tx))
+    }
+
+    /// Shows a terminal that is already running on the server.
+    #[cfg(target_family = "wasm")]
+    pub fn attached(pty_id: String) -> Self {
+        Self(TerminalModeKind::Attached { pty_id })
     }
 
     /// Creates a running task terminal with an internally paired completion channel.
@@ -1109,8 +1139,9 @@ impl TerminalBuilder {
         // Headless hosts (e.g. the eval CLI) have no controlling TTY, so PTY
         // allocation / acquiring a controlling terminal fails with `ENOTTY`.
         // When set, run the command as a plain subprocess instead.
+        #[cfg(not(target_family = "wasm"))]
         let no_pty = HeadlessTerminal::is_enabled(cx);
-        #[cfg(not(windows))]
+        #[cfg(unix)]
         let child_signal_mask = match current_child_signal_mask()
             .context("failed to capture terminal child signal mask")
         {
@@ -1118,7 +1149,14 @@ impl TerminalBuilder {
             Err(error) => return Task::ready(Err(error)),
         };
         let fut = async move {
+            #[cfg(target_family = "wasm")]
+            let attached_pty_id = match &mode.0 {
+                TerminalModeKind::Attached { pty_id } => Some(pty_id.clone()),
+                _ => None,
+            };
             let (task, completion_tx) = match mode.0 {
+                #[cfg(target_family = "wasm")]
+                TerminalModeKind::Attached { .. } => (None, None),
                 TerminalModeKind::Interactive => (None, None),
                 TerminalModeKind::InteractiveWithCompletion(completion_tx) => {
                     (None, Some(completion_tx))
@@ -1137,7 +1175,8 @@ impl TerminalBuilder {
             // (As is the case when launched from a .app on MacOS),
             // and the Project doesn't have a locale set, then
             // set a fallback for our child environment to use.
-            if std::env::var("LANG").is_err() {
+            // In browsers, the server does that, because only it knows its environment.
+            if cfg!(not(target_family = "wasm")) && std::env::var("LANG").is_err() {
                 env.entry("LANG".to_string())
                     .or_insert_with(|| "en_US.UTF-8".to_string());
             }
@@ -1219,18 +1258,57 @@ impl TerminalBuilder {
             //Spawn a task so the Alacritty EventLoop (or the subprocess reader) can communicate with us
             //TODO: Remove with a bounded sender which can be dispatched on &self
             let (events_tx, events_rx) = unbounded();
+            // The web event loop filters what the emulator reports before passing it on.
+            #[cfg(target_family = "wasm")]
+            let (term_events_tx, term_events_rx) = unbounded();
+            #[cfg(not(target_family = "wasm"))]
+            let term_events_tx = events_tx.clone();
             //Set up the terminal...
             let term = new_term(
                 &config,
                 TerminalBounds::default(),
-                events_tx.clone(),
+                term_events_tx,
                 alternate_scroll,
                 0,
             );
 
+            #[cfg(target_family = "wasm")]
+            let (terminal_type, subprocess) = {
+                let request = match attached_pty_id {
+                    Some(pty_id) => web_transport::PtyRequest::Attach { pty_id },
+                    None => web_transport::PtyRequest::Create(web_transport::PtyCommand {
+                        cwd: working_directory
+                            .as_ref()
+                            .map(|directory| directory.to_string_lossy().into_owned()),
+                        program: shell_params.as_ref().map(|params| params.program.clone()),
+                        arguments: shell_params
+                            .and_then(|params| params.args)
+                            .unwrap_or_default(),
+                        environment: env.clone().into_iter().collect(),
+                    }),
+                };
+                let (pty_tx, pty_info) = open_pty(
+                    request,
+                    TerminalBounds::default(),
+                    term.clone(),
+                    term_events_rx,
+                    events_tx,
+                    background_executor.clone(),
+                )
+                .await?;
+                (
+                    TerminalType::Pty {
+                        resources: PtyResources::Active(pty_tx),
+                        info: Arc::new(pty_info),
+                    },
+                    None,
+                )
+            };
+
             // When `no_pty` is set (headless hosts), run the task as a plain
             // subprocess and pump its piped output into the same emulator the
             // PTY path would feed.
+            #[cfg(not(target_family = "wasm"))]
             let (terminal_type, subprocess) = if no_pty {
                 let (program, args) = match &shell_params {
                     Some(params) => (
@@ -3025,6 +3103,7 @@ impl Terminal {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn record_cwd_change(&mut self, new_working_directory: PathBuf) {
         if self.is_remote_terminal {
             return;
@@ -3192,6 +3271,19 @@ impl Terminal {
             .detach();
     }
 
+    /// Closes the connection to the server, but keeps the terminal running there, so that another
+    /// one can attach to it.
+    #[cfg(target_family = "wasm")]
+    pub fn detach_pty(&mut self) {
+        if let TerminalType::Pty { resources, .. } = &mut self.terminal_type
+            && let PtyResources::Active(pty_tx) =
+                std::mem::replace(resources, PtyResources::Released)
+        {
+            pty_tx.detach();
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub fn pid(&self) -> Option<sysinfo::Pid> {
         match &self.terminal_type {
             TerminalType::Pty { info, .. } => info.pid(),
@@ -3201,7 +3293,10 @@ impl Terminal {
 
     pub fn pid_getter(&self) -> Option<&ProcessIdGetter> {
         match &self.terminal_type {
+            #[cfg(not(target_family = "wasm"))]
             TerminalType::Pty { info, .. } => Some(info.pid_getter()),
+            #[cfg(target_family = "wasm")]
+            TerminalType::Pty { .. } => None,
             TerminalType::DisplayOnly => None,
         }
     }
@@ -3448,6 +3543,7 @@ impl SubprocessHandle {
 /// Spawns `program`/`args` as a plain subprocess with piped stdout/stderr and
 /// drives its output into `term`, mirroring what the Alacritty event loop does
 /// for a PTY but without one. Used when [`HeadlessTerminal`] is enabled.
+#[cfg(not(target_family = "wasm"))]
 fn spawn_task_subprocess(
     program: String,
     args: Vec<String>,
