@@ -69,6 +69,7 @@ use client::UserStore;
 use cloud_api_types::Plan;
 use collections::HashMap;
 use editor::{Editor, MultiBuffer};
+#[cfg(not(target_family = "wasm"))]
 use extension_host::ExtensionStore;
 use feature_flags::{AcpBetaFeatureFlag, CreateThreadToolFeatureFlag, FeatureFlagAppExt as _};
 
@@ -1601,6 +1602,9 @@ impl AgentPanel {
         });
 
         // Subscribe to extension events to sync agent servers when extensions change
+        #[cfg(target_family = "wasm")]
+        let extension_subscription = None;
+        #[cfg(not(target_family = "wasm"))]
         let extension_subscription = ExtensionStore::try_global(cx).map(|store| {
             cx.subscribe(&store, |this, _source, event, cx| match event {
                 extension_host::Event::ExtensionUninstalled(id) => {
@@ -2090,6 +2094,11 @@ impl AgentPanel {
     /// draft).
     pub fn select_agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.read(cx).is_via_collab() && !agent.is_native() {
+            return;
+        }
+
+        if matches!(self.base_view, BaseView::Uninitialized) {
+            self.set_selected_agent_and_persist(agent, cx);
             return;
         }
 
@@ -4533,6 +4542,7 @@ impl AgentPanel {
         })
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn migrate_agent_server_from_extensions(&mut self, id: Arc<str>, cx: &mut Context<Self>) {
         self.project.update(cx, |project, cx| {
             project.agent_server_store().update(cx, |store, cx| {
@@ -10011,6 +10021,21 @@ mod tests {
         });
 
         (panel, cx)
+    }
+
+    #[gpui::test]
+    async fn test_agent_can_be_selected_before_the_panel_is_opened(cx: &mut TestAppContext) {
+        let (panel, mut cx) = setup_panel(cx).await;
+        let custom_agent = Agent::Custom {
+            id: "my-custom-agent".into(),
+        };
+
+        panel.update_in(&mut cx, |panel, window, cx| {
+            assert!(matches!(panel.base_view, BaseView::Uninitialized));
+            panel.select_agent(custom_agent.clone(), window, cx);
+            assert!(matches!(panel.base_view, BaseView::Uninitialized));
+            assert_eq!(panel.selected_agent(cx), custom_agent);
+        });
     }
 
     async fn setup_visible_panel(

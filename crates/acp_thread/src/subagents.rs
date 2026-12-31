@@ -111,7 +111,8 @@ pub fn update_from_v1(update: acp_v1::SubagentUpdate) -> Result<acp_v2::Subagent
 /// v1 types these paths as plain paths, but the subagents RFD requires them to be absolute.
 /// Like a malformed v2 field, a relative one is ignored.
 fn absolute_path_from_v1(path: PathBuf) -> Option<acp_v2::AbsolutePath> {
-    if path.is_absolute() {
+    // The standard library considers no path absolute in browsers.
+    if path.is_absolute() || (cfg!(target_family = "wasm") && path.has_root()) {
         Some(acp_v2::AbsolutePath::new(path))
     } else {
         log::warn!("Ignoring relative subagent directory {path:?}");

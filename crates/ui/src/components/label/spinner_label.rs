@@ -39,6 +39,10 @@ pub struct SpinnerLabel {
 
 impl SpinnerVariant {
     fn frames(&self) -> Vec<&'static str> {
+        // Browsers only have the bundled fonts, which don't contain braille patterns.
+        if cfg!(target_family = "wasm") {
+            return vec!["·", "•"];
+        }
         match self {
             SpinnerVariant::Dots => vec!["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
             SpinnerVariant::DotsVariant => vec!["⣼", "⣹", "⢻", "⠿", "⡟", "⣏", "⣧", "⣶"],

@@ -7,6 +7,8 @@ mod components;
 #[cfg(target_family = "wasm")]
 mod configuration;
 #[cfg(target_family = "wasm")]
+mod detected_agents;
+#[cfg(target_family = "wasm")]
 mod echo_connection;
 #[cfg(any(test, target_family = "wasm"))]
 mod open_files;

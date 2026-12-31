@@ -293,6 +293,7 @@ enum ProfilePickerEntry {
 
 pub struct ProfilePickerDelegate {
     provider: Arc<dyn ProfileProvider>,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     foreground: ForegroundExecutor,
     background: BackgroundExecutor,
     candidates: Vec<ProfileCandidate>,
@@ -470,7 +471,7 @@ impl ProfilePickerDelegate {
                 .collect();
         }
 
-        self.foreground.block_on(match_strings(
+        let matches = match_strings(
             self.string_candidates.clone(),
             query,
             false,
@@ -478,7 +479,11 @@ impl ProfilePickerDelegate {
             100,
             Default::default(),
             self.background.clone(),
-        ))
+        );
+        #[cfg(not(target_family = "wasm"))]
+        return self.foreground.block_on(matches);
+        #[cfg(target_family = "wasm")]
+        return util::web_executor::run(matches);
     }
 }
 

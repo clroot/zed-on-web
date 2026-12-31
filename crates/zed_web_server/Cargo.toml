@@ -12,6 +12,12 @@ workspace = true
 name = "zed_web_server"
 path = "src/main.rs"
 
+# Only for tests, which can locate the binaries of their own package.
+[[bin]]
+name = "mock_acp_agent"
+path = "tests/support/mock_acp_agent.rs"
+test = false
+
 [dependencies]
 alacritty_terminal.workspace = true
 anyhow.workspace = true
@@ -29,6 +35,7 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "proce
 tower-http = { workspace = true, features = ["fs", "set-header"] }
 uuid = { workspace = true, features = ["v4"] }
 web_transport.workspace = true
+which.workspace = true
 
 [dev-dependencies]
 async-tungstenite = { workspace = true, features = ["tokio-runtime"] }

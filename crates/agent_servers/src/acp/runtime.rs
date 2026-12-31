@@ -11,7 +11,8 @@ use futures::{
     future::{BoxFuture, LocalBoxFuture, Shared},
 };
 use gpui::{AppContext as _, AsyncApp, Task};
-use std::{process::ExitStatus, time::Duration};
+use std::time::Duration;
+use terminal::ExitStatus;
 use util::ResultExt as _;
 
 type DisconnectCleanup = Shared<BoxFuture<'static, RpcResult<()>>>;

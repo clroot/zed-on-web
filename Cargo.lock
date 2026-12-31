@@ -130,6 +130,7 @@ dependencies = [
  "util",
  "uuid",
  "watch",
+ "web-time",
 ]
 
 [[package]]
@@ -321,6 +322,7 @@ dependencies = [
  "util",
  "uuid",
  "watch",
+ "web-time",
  "web_search",
  "zed_env_vars",
  "zlog",
@@ -411,6 +413,7 @@ dependencies = [
  "util",
  "uuid",
  "watch",
+ "web_transport",
  "zed_credentials_provider",
 ]
 
@@ -555,6 +558,7 @@ dependencies = [
  "uuid",
  "vim",
  "watch",
+ "web-time",
  "workspace",
  "zed_actions",
 ]
@@ -23682,11 +23686,14 @@ dependencies = [
 name = "zed_web"
 version = "0.1.0"
 dependencies = [
+ "acp_tools",
+ "agent_ui",
  "anyhow",
  "askpass",
  "assets",
  "breadcrumbs",
  "client",
+ "collections",
  "command_palette",
  "command_palette_hooks",
  "db",
@@ -23765,6 +23772,7 @@ dependencies = [
  "tower-http 0.4.4",
  "uuid",
  "web_transport",
+ "which",
 ]
 
 [[package]]

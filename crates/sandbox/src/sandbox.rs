@@ -6,6 +6,9 @@
 //! in-process HTTP/HTTPS proxy (the `http_proxy` crate) that this crate
 //! constructs and owns; callers only describe intent via [`SandboxPolicy`].
 
+// Browsers have no sandbox, but share the types that describe one.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
+
 use std::{
     collections::HashMap,
     fmt,

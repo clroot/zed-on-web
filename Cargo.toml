@@ -944,6 +944,12 @@ debug = "full"
 [profile.dbg.build-override]
 debug = "full"
 
+# Unoptimized, `zed_web` has more functions than the 1,000,000 that WebAssembly tools accept.
+[profile.web-dev]
+inherits = "dev"
+opt-level = 1
+debug = false
+
 [profile.dev.package]
 # proc-macros start
 gpui-macros = { opt-level = 3 }

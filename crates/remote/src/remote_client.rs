@@ -1962,6 +1962,9 @@ pub(crate) struct ChannelClient {
     response_channels: ResponseChannels,
     stream_response_channels: StreamResponseChannels,
     message_handlers: Mutex<ProtoMessageHandlerSet>,
+    /// Messages that arrived before there was any handler. A server that is already running sends
+    /// what it has buffered while the connection is established, which is before a project exists.
+    early_messages: Mutex<Vec<Envelope>>,
     max_received: AtomicU32,
     name: &'static str,
     task: Mutex<Task<Result<()>>>,
@@ -1987,6 +1990,7 @@ impl ChannelClient {
             response_channels: ResponseChannels::default(),
             stream_response_channels: StreamResponseChannels::default(),
             message_handlers: Default::default(),
+            early_messages: Default::default(),
             buffer: Mutex::new(VecDeque::new()),
             name,
             executor: cx.background_executor().clone(),
@@ -2055,7 +2059,6 @@ impl ChannelClient {
     }
 
     async fn handle_message(this: Arc<Self>, incoming: Envelope, cx: &mut AsyncApp) {
-        let peer_id = PeerId { owner_id: 0, id: 0 };
         if let Some(ack_id) = incoming.ack_id {
             let mut buffer = this.buffer.lock();
             while buffer.front().is_some_and(|msg| msg.id <= ack_id) {
@@ -2091,6 +2094,16 @@ impl ChannelClient {
         }
 
         this.max_received.store(incoming.id, SeqCst);
+
+        if !this.message_handlers.lock().message_handlers.is_empty() {
+            let early_messages = std::mem::take(&mut *this.early_messages.lock());
+            for message in early_messages {
+                this.dispatch_message(message, cx);
+            }
+        } else if incoming.responding_to.is_none() {
+            this.early_messages.lock().push(incoming);
+            return;
+        }
 
         if let Some(request_id) = incoming.responding_to {
             let request_id = MessageId(request_id);
@@ -2129,7 +2142,15 @@ impl ChannelClient {
                     rx.await.ok();
                 }
             }
-        } else if let Some(envelope) = build_typed_envelope(peer_id, Instant::now(), incoming) {
+        } else {
+            this.dispatch_message(incoming, cx);
+        }
+    }
+
+    fn dispatch_message(self: &Arc<Self>, incoming: Envelope, cx: &mut AsyncApp) {
+        let this = self.clone();
+        let peer_id = PeerId { owner_id: 0, id: 0 };
+        if let Some(envelope) = build_typed_envelope(peer_id, Instant::now(), incoming) {
             let type_name = envelope.payload_type_name();
             let message_id = envelope.message_id();
             if let Some(future) = ProtoMessageHandlerSet::handle_message(
@@ -2526,6 +2547,41 @@ mod tests {
             .connection_type(),
             "podman"
         );
+    }
+
+    #[gpui::test]
+    async fn test_messages_wait_for_the_first_handler(cx: &mut TestAppContext) {
+        struct Receiver(Vec<u64>);
+
+        let (incoming_tx, incoming_rx) = mpsc::unbounded();
+        let (outgoing_tx, _outgoing_rx) = mpsc::unbounded();
+        let client =
+            cx.update(|cx| ChannelClient::new(incoming_rx, outgoing_tx, cx, "client", false));
+        for id in [1, 2] {
+            incoming_tx
+                .unbounded_send(proto::Test { id }.into_envelope(id as u32, None, None))
+                .unwrap();
+        }
+        cx.run_until_parked();
+
+        let receiver = cx.new(|_| Receiver(Vec::new()));
+        let client = AnyProtoClient::from(client);
+        client.add_request_handler(
+            receiver.downgrade(),
+            async |receiver: Entity<Receiver>,
+                   message: rpc::TypedEnvelope<proto::Test>,
+                   mut cx: AsyncApp| {
+                receiver.update(&mut cx, |receiver, _| receiver.0.push(message.payload.id));
+                Ok(proto::Test {
+                    id: message.payload.id,
+                })
+            },
+        );
+        incoming_tx
+            .unbounded_send(proto::Test { id: 3 }.into_envelope(3, None, None))
+            .unwrap();
+        cx.run_until_parked();
+        receiver.read_with(cx, |receiver, _| assert_eq!(receiver.0, [1, 2, 3]));
     }
 
     #[gpui::test]

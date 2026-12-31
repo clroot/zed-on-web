@@ -3,6 +3,8 @@ use serde::Deserialize;
 use wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
+use crate::detected_agents::DetectedAgent;
+
 /// What `zed_web_server` reports about itself.
 #[derive(Clone, Deserialize)]
 pub struct Configuration {
@@ -12,6 +14,8 @@ pub struct Configuration {
     pub os: String,
     /// The server's architecture, as named by [`std::env::consts::ARCH`].
     pub arch: String,
+    /// Agents that are installed on the server.
+    pub detected_agents: Vec<DetectedAgent>,
 }
 
 impl Configuration {

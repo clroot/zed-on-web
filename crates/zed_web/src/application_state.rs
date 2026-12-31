@@ -26,11 +26,11 @@ use crate::{terminal_keybar, web_workspace};
 const SETTINGS: &str = r#"{
   "telemetry": { "diagnostics": false, "metrics": false },
   "auto_update": false,
-  "disable_ai": true,
   "use_system_path_prompts": false,
   "when_closing_with_no_tabs": "keep_window_open",
   "project_panel": { "dock": "left" },
-  "git_panel": { "dock": "left" }
+  "git_panel": { "dock": "left" },
+  "agent": { "dock": "right", "prevent_idle_sleep": false }
 }
 "#;
 
@@ -192,6 +192,14 @@ fn initialize_globals(
     git_ui::init(cx);
     markdown_preview::init(cx);
     svg_preview::init(cx);
+    acp_tools::init(cx);
+    agent_ui::init(
+        app_state.fs.clone(),
+        app_state.languages.clone(),
+        true,
+        false,
+        cx,
+    );
     Ok(app_state)
 }
 

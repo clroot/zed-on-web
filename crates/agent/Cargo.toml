@@ -79,6 +79,7 @@ watch.workspace = true
 web_search.workspace = true
 zed_env_vars.workspace = true
 zstd.workspace = true
+web-time.workspace = true
 
 [dev-dependencies]
 acp_thread = { workspace = true, features = ["test-support"] }

@@ -51,6 +51,7 @@ use language::{
 };
 use language_model::{LanguageModelId, LanguageModelProviderId, LanguageModelRegistry};
 use project::{AgentId, DisableAiSettings, Project, ProjectPath};
+#[cfg(not(target_family = "wasm"))]
 use prompt_store::{self, rules_to_skills_migration};
 use rope::Point;
 use schemars::JsonSchema;
@@ -726,6 +727,7 @@ pub fn init(
     })
     .detach();
 
+    #[cfg(not(target_family = "wasm"))]
     {
         let fs = fs.clone();
         cx.observe_new(move |workspace: &mut Workspace, _window, _cx| {
@@ -769,7 +771,8 @@ pub fn init(
         })
         .detach();
     }
-    #[cfg(not(any(test, feature = "test-support")))]
+    // Browsers have no legacy rules to migrate.
+    #[cfg(not(any(test, feature = "test-support", target_family = "wasm")))]
     {
         rules_to_skills_migration::migrate_rules_to_skills_if_needed(fs.clone(), cx);
     }
@@ -777,6 +780,7 @@ pub fn init(
     maybe_backfill_editor_layout(fs, is_new_install, cx);
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn rerun_rules_to_skills_migration(
     _workspace: &mut Workspace,
     fs: Arc<dyn Fs>,
@@ -804,6 +808,7 @@ fn rerun_rules_to_skills_migration(
         .detach_and_log_err(cx);
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn show_rules_to_skills_migration_toast(
     workspace: &gpui::WeakEntity<Workspace>,
     message: &'static str,

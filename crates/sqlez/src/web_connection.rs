@@ -9,6 +9,10 @@ pub struct Connection {
 }
 
 impl Connection {
+    pub fn open_file(_uri: &str) -> Self {
+        Self::default()
+    }
+
     pub fn persistent(&self) -> bool {
         false
     }

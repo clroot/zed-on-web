@@ -28,6 +28,8 @@ util.workspace = true
 workspace.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+acp_tools.workspace = true
+agent_ui.workspace = true
 askpass.workspace = true
 breadcrumbs.workspace = true
 command_palette.workspace = true
@@ -53,6 +55,7 @@ zed_actions.workspace = true
 time = { workspace = true, features = ["wasm-bindgen"] }
 assets.workspace = true
 client.workspace = true
+collections.workspace = true
 db.workspace = true
 extension.workspace = true
 fs.workspace = true

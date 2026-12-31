@@ -7,7 +7,7 @@ pub struct ExitStatus {
 }
 
 impl ExitStatus {
-    pub(crate) fn from_code(code: Option<i32>) -> Self {
+    pub fn from_code(code: Option<i32>) -> Self {
         Self { code }
     }
 

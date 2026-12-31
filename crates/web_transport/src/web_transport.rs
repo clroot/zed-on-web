@@ -1,6 +1,9 @@
 //! Zed's remote server protocol over a message transport that works in browsers.
 
 #[cfg(target_family = "wasm")]
+mod process_client;
+mod process_protocol;
+#[cfg(target_family = "wasm")]
 mod pty_client;
 mod pty_protocol;
 mod remote_buffer;
@@ -10,6 +13,11 @@ mod websocket_channel;
 #[cfg(target_family = "wasm")]
 mod websocket_client;
 
+#[cfg(target_family = "wasm")]
+pub use process_client::{ProcessClient, ProcessExit, ProcessGuard};
+pub use process_protocol::{
+    LineSplitter, ProcessClientMessage, ProcessCommand, ProcessServerMessage,
+};
 #[cfg(target_family = "wasm")]
 pub use pty_client::{PtyClient, PtyEvent, PtyRequest, list_ptys};
 pub use pty_protocol::{

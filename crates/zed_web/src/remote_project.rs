@@ -13,7 +13,7 @@ use remote::{
 use semver::Version;
 use workspace::AppState;
 
-use crate::configuration::Configuration;
+use crate::{configuration::Configuration, detected_agents};
 
 /// Starts a session on the server's `remote-server`, and opens its workspace.
 pub async fn open(
@@ -56,6 +56,9 @@ pub async fn open(
             true,
             cx,
         )
+    });
+    cx.update(|cx| {
+        detected_agents::register(&project, configuration.detected_agents.clone(), cx);
     });
     project
         .update(cx, |project, cx| {

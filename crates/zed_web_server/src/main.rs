@@ -1,4 +1,6 @@
+mod agent_detection;
 mod authentication;
+mod process_bridge;
 mod pty_bridge;
 mod pty_manager;
 mod remote_server;
@@ -17,7 +19,7 @@ use axum::{
         Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::{HeaderName, HeaderValue, StatusCode},
+    http::{HeaderName, HeaderValue, StatusCode, header::CACHE_CONTROL},
     middleware::{from_fn, from_fn_with_state},
     response::{IntoResponse as _, Response},
     routing::get,
@@ -30,13 +32,17 @@ use tower_http::{
     set_header::SetResponseHeaderLayer,
 };
 
+use agent_detection::DetectedAgent;
 use authentication::Authentication;
+use process_bridge::ProcessBridge;
 use pty_manager::PtyManager;
 use remote_server::{RemoteServer, SessionRequest};
 use rpc_bridge::RpcBridge;
 
 /// Large enough for replacing the contents of any file that is practical to edit.
 const MAXIMUM_RPC_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
+/// Large enough for the images that users attach to a prompt for an agent.
+const MAXIMUM_PROCESS_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
 
 /// Serves the zed-on-web client and its WebSocket endpoints.
 #[derive(Parser)]
@@ -67,6 +73,7 @@ struct AppState {
     configuration: Arc<Configuration>,
     rpc_bridge: Option<Arc<RpcBridge>>,
     pty_manager: Option<Arc<PtyManager>>,
+    process_bridge: Option<Arc<ProcessBridge>>,
 }
 
 /// What the client needs to know to open the workspace.
@@ -77,6 +84,13 @@ struct Configuration {
     auth_required: bool,
     os: &'static str,
     arch: &'static str,
+}
+
+#[derive(Serialize)]
+struct ConfigurationResponse<'a> {
+    #[serde(flatten)]
+    configuration: &'a Configuration,
+    detected_agents: Vec<DetectedAgent>,
 }
 
 /// Without a session, clients share the remote server's state.
@@ -133,6 +147,9 @@ async fn main() -> Result<()> {
     let pty_manager = workspace_path
         .as_ref()
         .map(|path| Arc::new(PtyManager::new(PathBuf::from(path))));
+    let process_bridge = workspace_path
+        .as_ref()
+        .map(|path| Arc::new(ProcessBridge::new(PathBuf::from(path))));
     let state = AppState {
         configuration: Arc::new(Configuration {
             workspace_path,
@@ -143,6 +160,7 @@ async fn main() -> Result<()> {
         }),
         rpc_bridge: rpc_bridge.clone(),
         pty_manager: pty_manager.clone(),
+        process_bridge: process_bridge.clone(),
     };
 
     let server =
@@ -164,6 +182,9 @@ async fn main() -> Result<()> {
         result = server => result.context("server failed"),
         result = wait_for_shutdown_signal() => result,
     };
+    if let Some(process_bridge) = process_bridge {
+        process_bridge.stop().await;
+    }
     if let Some(pty_manager) = pty_manager {
         pty_manager.close_all().await;
     }
@@ -198,6 +219,7 @@ fn router(dist_dir: &Path, authentication: Arc<Authentication>, state: AppState)
     let websockets = Router::new()
         .route("/ws/rpc", get(upgrade_rpc_websocket))
         .route("/ws/pty", get(upgrade_pty_websocket))
+        .route("/ws/process", get(upgrade_process_websocket))
         .route_layer(from_fn_with_state(
             authentication.clone(),
             authentication::require_trusted_host,
@@ -230,10 +252,25 @@ fn router(dist_dir: &Path, authentication: Arc<Authentication>, state: AppState)
             HeaderName::from_static("cross-origin-embedder-policy"),
             HeaderValue::from_static("require-corp"),
         ))
+        // Otherwise, browsers may reuse an `index.html` that refers to files of an earlier build.
+        .layer(SetResponseHeaderLayer::overriding(
+            CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        ))
 }
 
 async fn configuration(State(state): State<AppState>) -> Response {
-    Json(&*state.configuration).into_response()
+    // Agents can be installed while the server runs, so reloading the page has to find them.
+    let detected_agents = if state.process_bridge.is_some() {
+        agent_detection::detect()
+    } else {
+        Vec::new()
+    };
+    Json(ConfigurationResponse {
+        configuration: &state.configuration,
+        detected_agents,
+    })
+    .into_response()
 }
 
 async fn upgrade_rpc_websocket(
@@ -263,6 +300,19 @@ async fn upgrade_pty_websocket(
         return missing_workspace();
     };
     upgrade.on_upgrade(|socket| pty_bridge::serve(socket, pty_manager))
+}
+
+async fn upgrade_process_websocket(
+    State(state): State<AppState>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let Some(process_bridge) = state.process_bridge else {
+        return missing_workspace();
+    };
+    upgrade
+        .max_message_size(MAXIMUM_PROCESS_MESSAGE_SIZE)
+        .max_frame_size(MAXIMUM_PROCESS_MESSAGE_SIZE)
+        .on_upgrade(|socket| async move { process_bridge.serve(socket).await })
 }
 
 fn missing_workspace() -> Response {

@@ -2,6 +2,7 @@
 //! `cargo build -p remote_server --features gpui_platform/runtime_shaders` first.
 
 use std::{
+    collections::VecDeque,
     future::Future,
     path::{Path, PathBuf},
     process::Stdio,
@@ -19,6 +20,7 @@ use async_tungstenite::{
 };
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc, select_biased};
 use proto::{REMOTE_SERVER_PROJECT_ID, envelope::Payload};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
@@ -27,8 +29,9 @@ use tokio::{
     task::{JoinHandle, LocalSet},
 };
 use web_transport::{
-    Attachment, CLOSE_CODE_REPLACED, CLOSE_CODE_SESSION_LOST, IncomingMessage, PtyClientMessage,
-    PtyCommand, PtyServerMessage, PtySize, RemoteBuffer, RpcSession,
+    Attachment, CLOSE_CODE_REPLACED, CLOSE_CODE_SESSION_LOST, IncomingMessage, LineSplitter,
+    ProcessClientMessage, ProcessCommand, ProcessServerMessage, PtyClientMessage, PtyCommand,
+    PtyServerMessage, PtySize, RemoteBuffer, RpcSession,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -773,13 +776,338 @@ async fn test_default_shell_is_interactive() -> Result<()> {
     server.stop().await
 }
 
+struct ProcessConnection {
+    socket: async_tungstenite::WebSocketStream<async_tungstenite::tokio::TokioAdapter<TcpStream>>,
+    output: LineSplitter,
+    lines: VecDeque<String>,
+    error_output: Vec<String>,
+}
+
+impl ProcessConnection {
+    /// Returns the message of the error if the process could not be started.
+    async fn spawn(
+        server: &TestServer,
+        command: ProcessCommand,
+    ) -> Result<std::result::Result<Self, String>> {
+        let mut connection = Self {
+            socket: server.open_websocket("/ws/process", &[]).await?,
+            output: LineSplitter::default(),
+            lines: VecDeque::new(),
+            error_output: Vec::new(),
+        };
+        connection
+            .send_message(&ProcessClientMessage::Spawn { command })
+            .await?;
+        let Message::Text(text) = connection.receive().await? else {
+            bail!("expected text");
+        };
+        match serde_json::from_str(&text)? {
+            ProcessServerMessage::Spawned => Ok(Ok(connection)),
+            ProcessServerMessage::Failed { message } => Ok(Err(message)),
+            message => bail!("unexpected message {message:?}"),
+        }
+    }
+
+    async fn spawn_shell(server: &TestServer, script: &str) -> Result<Self> {
+        let command = ProcessCommand {
+            program: "/bin/sh".into(),
+            arguments: vec!["-c".into(), script.into()],
+            ..ProcessCommand::default()
+        };
+        Self::spawn(server, command)
+            .await?
+            .map_err(|message| anyhow::anyhow!(message))
+    }
+
+    async fn send_message(&mut self, message: &ProcessClientMessage) -> Result<()> {
+        let message = serde_json::to_string(message)?;
+        Ok(self.socket.send(Message::Text(message.into())).await?)
+    }
+
+    async fn write(&mut self, input: Vec<u8>) -> Result<()> {
+        Ok(self.socket.send(Message::Binary(input.into())).await?)
+    }
+
+    async fn receive(&mut self) -> Result<Message> {
+        with_timeout("receiving from the process", async {
+            loop {
+                match self.socket.next().await.context("the socket closed")?? {
+                    Message::Ping(_) => {}
+                    message => return Ok(message),
+                }
+            }
+        })
+        .await
+    }
+
+    async fn next_line(&mut self) -> Result<String> {
+        loop {
+            if let Some(line) = self.lines.pop_front() {
+                return Ok(line);
+            }
+            match self.receive().await? {
+                Message::Binary(bytes) => {
+                    for line in self.output.push(&bytes) {
+                        self.lines.push_back(String::from_utf8(line)?);
+                    }
+                }
+                Message::Text(text) => match serde_json::from_str(&text)? {
+                    ProcessServerMessage::ErrorOutput { line } => self.error_output.push(line),
+                    message => bail!("unexpected message {message:?}"),
+                },
+                message => bail!("unexpected message {message:?}"),
+            }
+        }
+    }
+
+    /// Returns the rest of the output, and the exit code.
+    async fn finish(&mut self) -> Result<(Vec<u8>, Option<i32>)> {
+        let mut output = Vec::new();
+        loop {
+            match self.receive().await? {
+                Message::Binary(bytes) => output.extend(&bytes[..]),
+                Message::Text(text) => match serde_json::from_str(&text)? {
+                    ProcessServerMessage::ErrorOutput { line } => self.error_output.push(line),
+                    ProcessServerMessage::Exited { exit_code } => return Ok((output, exit_code)),
+                    message => bail!("unexpected message {message:?}"),
+                },
+                message => bail!("unexpected message {message:?}"),
+            }
+        }
+    }
+
+    async fn send_json(&mut self, message: Value) -> Result<()> {
+        self.write(format!("{message}\n").into_bytes()).await
+    }
+
+    async fn next_json(&mut self) -> Result<Value> {
+        Ok(serde_json::from_str(&self.next_line().await?)?)
+    }
+
+    async fn request(&mut self, id: u64, method: &str, params: Value) -> Result<Value> {
+        self.send_json(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .await?;
+        self.next_json().await
+    }
+}
+
+#[tokio::test]
+async fn test_process_pipes_are_transparent() -> Result<()> {
+    let server = TestServer::start(&[]).await?;
+
+    // A terminal would echo, translate or act on these bytes.
+    let input = (0..=u8::MAX).cycle().take(3_000_000).collect::<Vec<_>>();
+    let mut connection = ProcessConnection::spawn_shell(&server, "cat; exit 7").await?;
+    for chunk in input.chunks(700_000) {
+        connection.write(chunk.to_vec()).await?;
+    }
+    connection
+        .send_message(&ProcessClientMessage::CloseInput)
+        .await?;
+    let (output, exit_code) = connection.finish().await?;
+    assert!(output == input, "received {} bytes", output.len());
+    assert_eq!(exit_code, Some(7));
+
+    let mut connection = ProcessConnection::spawn(
+        &server,
+        ProcessCommand {
+            program: "sh".into(),
+            arguments: vec![
+                "-c".into(),
+                "pwd -P; echo \"$GREETING\"; test -t 0 || echo pipe; echo '경고' >&2".into(),
+            ],
+            environment: [("GREETING".to_string(), "안녕 $HOME".to_string())].into(),
+            cwd: Some(format!("{}/source", server.workspace_path()?)),
+        },
+    )
+    .await?
+    .map_err(|message| anyhow::anyhow!(message))?;
+    let (output, exit_code) = connection.finish().await?;
+    assert_eq!(
+        String::from_utf8(output)?,
+        format!("{}/source\n안녕 $HOME\npipe\n", server.workspace_path()?)
+    );
+    assert_eq!(connection.error_output, ["경고"]);
+    assert_eq!(exit_code, Some(0));
+
+    for command in [
+        ProcessCommand {
+            program: "/missing/program".into(),
+            ..ProcessCommand::default()
+        },
+        ProcessCommand {
+            program: "/bin/sh".into(),
+            cwd: Some("/missing/directory".into()),
+            ..ProcessCommand::default()
+        },
+    ] {
+        let message = ProcessConnection::spawn(&server, command)
+            .await?
+            .err()
+            .context("the process was started")?;
+        assert!(message.contains("/missing/"), "{message}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn test_processes_end_with_connection_and_server() -> Result<()> {
+    let server = TestServer::start(&[]).await?;
+    // Neither the program nor what it started ends voluntarily.
+    let script = "trap '' TERM HUP; (while true; do sleep 1; done) & echo $! $$; wait; sleep 100";
+    let mut connections = Vec::new();
+    let mut process_ids = Vec::new();
+    for _ in 0..2 {
+        let mut connection = ProcessConnection::spawn_shell(&server, script).await?;
+        let line = connection.next_line().await?;
+        let ids = line.split(' ').map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(ids.len(), 2);
+        for id in &ids {
+            assert!(process_exists(id).await?);
+        }
+        process_ids.push(ids);
+        connections.push(connection);
+    }
+
+    drop(connections.remove(0));
+    with_timeout("ending the processes", async {
+        while process_exists(&process_ids[0][0]).await?
+            || process_exists(&process_ids[0][1]).await?
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(())
+    })
+    .await?;
+    for id in &process_ids[1] {
+        assert!(process_exists(id).await?);
+    }
+
+    server.stop().await?;
+    for id in &process_ids[1] {
+        assert!(!process_exists(id).await?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_agent_turn_over_process_endpoint() -> Result<()> {
+    let server = TestServer::start(&[]).await?;
+    let workspace = server.workspace_path()?;
+    let mut agent = ProcessConnection::spawn(
+        &server,
+        ProcessCommand {
+            program: env!("CARGO_BIN_EXE_mock_acp_agent").into(),
+            ..ProcessCommand::default()
+        },
+    )
+    .await?
+    .map_err(|message| anyhow::anyhow!(message))?;
+
+    let initialized = agent
+        .request(
+            0,
+            "initialize",
+            json!({ "protocolVersion": 1, "clientCapabilities": {} }),
+        )
+        .await?;
+    assert_eq!(initialized["result"]["protocolVersion"], 1);
+    let session = agent
+        .request(
+            1,
+            "session/new",
+            json!({ "cwd": workspace, "mcpServers": [] }),
+        )
+        .await?;
+    let session_id = session["result"]["sessionId"].clone();
+
+    for (prompt_id, option, expected_status) in [(2, "allow", "completed"), (3, "reject", "failed")]
+    {
+        agent
+            .send_json(json!({
+                "jsonrpc": "2.0",
+                "id": prompt_id,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": session_id,
+                    "prompt": [
+                        { "type": "text", "text": "한 줄 추가해 줘" },
+                        {
+                            "type": "resource_link",
+                            "name": "main.rs",
+                            "uri": format!("file://{workspace}/source/main.rs"),
+                        },
+                    ],
+                },
+            }))
+            .await?;
+        let mut text = String::new();
+        let mut status = String::new();
+        let mut written = None;
+        let result = loop {
+            let message = agent.next_json().await?;
+            let params = &message["params"];
+            let result = match message["method"].as_str() {
+                Some("session/update") => {
+                    let update = &params["update"];
+                    if let Some(chunk) = update["content"]["text"].as_str() {
+                        text.push_str(chunk);
+                    }
+                    if let Some(new_status) = update["status"].as_str() {
+                        status = new_status.to_string();
+                    }
+                    continue;
+                }
+                Some("session/request_permission") => {
+                    json!({ "outcome": { "outcome": "selected", "optionId": option } })
+                }
+                Some("fs/read_text_file") => json!({ "content": "fn main() {}\n" }),
+                Some("fs/write_text_file") => {
+                    written = Some(params.clone());
+                    json!({})
+                }
+                Some(method) => bail!("unexpected request {method}"),
+                None => break message,
+            };
+            agent
+                .send_json(json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }))
+                .await?;
+        };
+        assert_eq!(result["id"], prompt_id);
+        assert_eq!(result["result"]["stopReason"], "end_turn");
+        assert!(
+            text.starts_with("## 안녕하세요\n\n**모의 에이전트**"),
+            "{text}"
+        );
+        assert_eq!(status, expected_status);
+        match written {
+            Some(written) => {
+                assert_eq!(option, "allow");
+                assert_eq!(written["path"], format!("{workspace}/source/main.rs"));
+                assert_eq!(
+                    written["content"],
+                    "fn main() {}\n모의 에이전트가 추가한 줄\n"
+                );
+            }
+            None => assert_eq!(option, "reject"),
+        }
+    }
+
+    agent
+        .send_message(&ProcessClientMessage::CloseInput)
+        .await?;
+    assert_eq!(agent.finish().await?.1, Some(0));
+    assert_eq!(agent.error_output, ["mock agent started"]);
+    server.stop().await
+}
+
 #[tokio::test]
 async fn test_requests_need_token_and_same_origin() -> Result<()> {
     let server = TestServer::start(&["--auth-token", TOKEN]).await?;
 
     assert_eq!(server.get("/health", "").await?.0, 200);
     assert_eq!(server.get("/api/config", "").await?.0, 401);
-    for path in ["/ws", "/ws/rpc", "/ws/pty"] {
+    for path in ["/ws", "/ws/rpc", "/ws/pty", "/ws/process"] {
         assert_eq!(server.websocket_status(path, &[]).await?, 401);
     }
     for path in ["/?token=wrong", "/api/auth?token=wrong", "/api/auth"] {
@@ -812,9 +1140,14 @@ async fn test_requests_need_token_and_same_origin() -> Result<()> {
         .get("/api/config", &format!("Cookie: {cookie}\r\n"))
         .await?;
     assert_eq!(status, 200);
+    let mut configuration = serde_json::from_str::<serde_json::Value>(&body)?;
+    // Which agents are installed depends on the computer.
+    let detected_agents = configuration["detected_agents"].take();
+    assert!(detected_agents.is_array(), "{body}");
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&body)?,
+        configuration,
         serde_json::json!({
+            "detected_agents": null,
             "workspace_path": server.workspace_path()?,
             "rpc_available": true,
             "auth_required": true,
@@ -824,7 +1157,7 @@ async fn test_requests_need_token_and_same_origin() -> Result<()> {
     );
 
     let origin = format!("http://{}", server.host);
-    for path in ["/ws", "/ws/rpc", "/ws/pty"] {
+    for path in ["/ws", "/ws/rpc", "/ws/pty", "/ws/process"] {
         let status = server
             .websocket_status(path, &[("cookie", cookie), ("origin", &origin)])
             .await?;
@@ -844,8 +1177,10 @@ async fn test_requests_need_token_and_same_origin() -> Result<()> {
 async fn test_echo_endpoint_works_without_token() -> Result<()> {
     let server = TestServer::start(&[]).await?;
     assert_eq!(server.get("/api/config", "").await?.0, 200);
+    let (_, headers, _) = server.get("/", "").await?;
+    assert!(headers.contains("cache-control: no-cache"), "{headers}");
     let rebound_host = [("host", "evil.example"), ("origin", "http://evil.example")];
-    for path in ["/ws/rpc", "/ws/pty"] {
+    for path in ["/ws/rpc", "/ws/pty", "/ws/process"] {
         assert_eq!(server.websocket_status(path, &rebound_host).await?, 403);
     }
 

@@ -1362,7 +1362,7 @@ impl PickerDelegate for ProjectPickerDelegate {
         );
         let has_sibling_candidates = !sibling_candidates.is_empty();
 
-        let (sibling_matches, sibling_folder_positions) = gpui::block_on(match_siblings(
+        let (sibling_matches, sibling_folder_positions) = run_search(match_siblings(
             Arc::new(sibling_candidates),
             query,
             smart_case,
@@ -1387,7 +1387,7 @@ impl PickerDelegate for ProjectPickerDelegate {
             .collect();
 
         let has_recent_candidates = !recent_candidates.is_empty();
-        let mut recent_matches = gpui::block_on(fuzzy::match_strings(
+        let mut recent_matches = run_search(fuzzy::match_strings(
             Arc::new(recent_candidates),
             query,
             smart_case,
@@ -1682,6 +1682,14 @@ fn sibling_candidates<'a>(
                 })
         })
         .collect()
+}
+
+/// Blocks on a search that only ever yields to others.
+fn run_search<F: Future>(search: F) -> F::Output {
+    #[cfg(not(target_family = "wasm"))]
+    return gpui::block_on(search);
+    #[cfg(target_family = "wasm")]
+    return util::web_executor::run(search);
 }
 
 async fn match_siblings(

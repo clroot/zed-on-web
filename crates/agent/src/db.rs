@@ -23,6 +23,7 @@ use std::{
 };
 use ui::{App, SharedString};
 use util::{ResultExt, path_list::PathList};
+#[cfg(not(target_family = "wasm"))]
 use zed_env_vars::ZED_STATELESS;
 
 pub type DbMessage = crate::Message;
@@ -443,6 +444,10 @@ impl ThreadsDatabase {
     }
 
     pub fn new(executor: BackgroundExecutor) -> Result<Self> {
+        // Browsers have no SQLite, so threads are gone once the page is closed.
+        #[cfg(target_family = "wasm")]
+        let connection = Connection::default();
+        #[cfg(not(target_family = "wasm"))]
         let connection = if *ZED_STATELESS {
             Connection::open_memory(Some("THREAD_FALLBACK_DB"))
         } else if cfg!(any(feature = "test-support", test)) {

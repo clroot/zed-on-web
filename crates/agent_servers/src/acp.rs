@@ -3,6 +3,7 @@ mod debug_log;
 mod runtime;
 mod session_updates;
 mod terminal_updates;
+#[cfg_attr(target_family = "wasm", path = "acp/web_transport.rs")]
 mod transport;
 mod v1;
 mod v2;
@@ -43,8 +44,9 @@ use project::agent_server_store::{
 };
 use project::context_server_store::ContextServerConfiguration;
 use project::{AgentId, Project};
-use std::{cell::RefCell, path::PathBuf, process::ExitStatus, rc::Rc, sync::Arc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 use task::SpawnInTerminal;
+use terminal::ExitStatus;
 use thiserror::Error;
 use util::ResultExt as _;
 use util::path_list::PathList;

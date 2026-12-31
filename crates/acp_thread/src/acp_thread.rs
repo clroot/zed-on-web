@@ -13,6 +13,7 @@ pub mod prompt_capabilities;
 pub mod subagents;
 mod submission;
 mod terminal;
+use ::terminal::ExitStatus;
 pub use ::terminal::HeadlessTerminal;
 use action_log::{ActionLog, ActionLogTelemetry};
 use agent_client_protocol::{
@@ -50,9 +51,8 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fmt::{Formatter, Write};
 use std::ops::Range;
-use std::process::ExitStatus;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::{fmt::Display, mem, path::PathBuf, sync::Arc};
 pub use submission::*;
 use task::{Shell, ShellBuilder};
@@ -63,6 +63,7 @@ use util::markdown::{MarkdownCodeBlock, MarkdownEscaped};
 use util::path_list::PathList;
 use util::{ResultExt, paths::PathStyle};
 use uuid::Uuid;
+use web_time::Instant;
 
 pub(crate) enum MetadataUpdate {
     V1(MaybeUndefined<acp_v2::Meta>),

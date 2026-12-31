@@ -1,5 +1,7 @@
 use std::{any::TypeId, sync::Arc};
 
+use acp_tools::AcpToolsToolbarItemView;
+use agent_ui::{Agent, AgentDiffToolbar, AgentPanel};
 use anyhow::{Context as _, Result};
 use breadcrumbs::Breadcrumbs;
 use command_palette_hooks::CommandPaletteFilter;
@@ -18,7 +20,7 @@ use gpui::{
     App, AsyncWindowContext, Context, Entity, Focusable as _, Task, WeakEntity, Window, actions,
     prelude::*,
 };
-use project::Project;
+use project::{AgentServersUpdated, Project};
 use project_panel::ProjectPanel;
 use search::{BufferSearchBar, project_search::ProjectSearchBar};
 use terminal_view::terminal_panel::TerminalPanel;
@@ -81,7 +83,14 @@ pub fn init(cx: &mut App) {
             .register_action(|workspace, _: &Open, _, cx| explain_single_project(workspace, cx))
             .register_action(|workspace, _: &workspace::OpenFiles, _, cx| {
                 explain_single_project(workspace, cx)
-            });
+            })
+            // The registry changes the settings in the browser, but the agents run on the server.
+            .register_action(|workspace, _: &zed_actions::AcpRegistry, _, cx| {
+                explain_agent_configuration(workspace, cx)
+            })
+            .register_action(AgentPanel::toggle_focus)
+            .register_action(AgentPanel::focus)
+            .register_action(AgentPanel::toggle);
         workspace.register_action(|workspace, _: &OpenBrowserDiagnostics, window, cx| {
             let existing = workspace.items_of_type::<ValidationView>(cx).next();
             match existing {
@@ -101,6 +110,14 @@ pub fn init(cx: &mut App) {
 fn explain_single_project(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     workspace.show_error(
         "Browsers can only open the project that zed_web_server was started with",
+        cx,
+    );
+}
+
+fn explain_agent_configuration(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    workspace.show_error(
+        "Agents run on the server. Add them to `agent_servers` in the settings file of Zed there, \
+         or install their ACP adapter on its PATH and reload this page",
         cx,
     );
 }
@@ -173,6 +190,10 @@ fn initialize_pane(
         toolbar.add_item(solo_diff_git_toolbar, window, cx);
         let commit_view_toolbar = cx.new(|_| CommitViewToolbar::new());
         toolbar.add_item(commit_view_toolbar, window, cx);
+        let agent_diff_toolbar = cx.new(AgentDiffToolbar::new);
+        toolbar.add_item(agent_diff_toolbar, window, cx);
+        let acp_tools_toolbar = cx.new(|_| AcpToolsToolbarItemView::new());
+        toolbar.add_item(acp_tools_toolbar, window, cx);
         let terminal_keybar = cx.new(TerminalKeybar::new);
         toolbar.add_item(terminal_keybar, window, cx);
     });
@@ -198,11 +219,30 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<R
         let project_panel = ProjectPanel::load(workspace.clone(), cx.clone());
         let git_panel = GitPanel::load(workspace.clone(), cx.clone());
         let terminal_panel = TerminalPanel::load(workspace.clone(), cx.clone());
+        let agent_panel = AgentPanel::load(workspace.clone(), cx.clone());
         futures::join!(
             add_panel_when_ready(project_panel, workspace.clone(), cx.clone()),
             add_panel_when_ready(git_panel, workspace.clone(), cx.clone()),
             add_panel_when_ready(terminal_panel, workspace.clone(), cx.clone()),
+            add_panel_when_ready(agent_panel, workspace.clone(), cx.clone()),
         );
+        workspace.update_in(cx, |workspace, window, cx| {
+            if select_external_agent(workspace, window, cx) {
+                return;
+            }
+            let store = workspace.project().read(cx).agent_server_store().clone();
+            let mut is_selected = false;
+            cx.subscribe_in(
+                &store,
+                window,
+                move |workspace, _, _: &AgentServersUpdated, window, cx| {
+                    if !is_selected {
+                        is_selected = select_external_agent(workspace, window, cx);
+                    }
+                },
+            )
+            .detach();
+        })?;
         workspace.update(cx, |workspace, cx| workspace.finish_dock_restoration(cx))?;
         restore_terminals(&workspace, cx)
             .await
@@ -210,6 +250,30 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<R
             .log_err();
         Ok(())
     })
+}
+
+/// Starts new threads with an agent from the server, because Zed's own agent has no language models
+/// in browsers. Returns whether there is one.
+fn select_external_agent(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> bool {
+    let Some(agent_panel) = workspace.panel::<AgentPanel>(cx) else {
+        return false;
+    };
+    // The user's choice is kept when the workspace is opened again.
+    if agent_panel.read(cx).selected_agent(cx) != Agent::NativeAgent {
+        return true;
+    }
+    let store = workspace.project().read(cx).agent_server_store().clone();
+    let Some(id) = store.read(cx).external_agents().min().cloned() else {
+        return false;
+    };
+    agent_panel.update(cx, |agent_panel, cx| {
+        agent_panel.select_agent(Agent::Custom { id }, window, cx)
+    });
+    true
 }
 
 /// Shows the terminals that were left running when the page was closed or lost its session.
