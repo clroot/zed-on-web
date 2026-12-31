@@ -1,17 +1,25 @@
+// Signing in and collaborating are not supported in browsers.
+#![cfg_attr(target_family = "wasm", allow(unused_imports))]
+
+#[cfg(target_family = "wasm")]
+extern crate web_smol as smol;
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 
 mod llm_token;
+#[cfg(not(target_family = "wasm"))]
 mod proxy;
 pub mod telemetry;
 pub mod user;
 pub mod zed_urls;
 
 use anyhow::{Context as _, Result, anyhow};
+#[cfg(not(target_family = "wasm"))]
 use async_tungstenite::tungstenite::{
     client::IntoClientRequest,
     error::Error as WebsocketError,
-    http::{HeaderValue, Request, StatusCode},
+    http::{HeaderValue, StatusCode},
 };
 use clock::SystemClock;
 pub use cloud_api_client::CloudUrlExt;
@@ -28,9 +36,12 @@ use futures::{
     stream::BoxStream,
 };
 use gpui::{App, AsyncApp, Entity, Global, Task, TaskExt, WeakEntity, actions};
-use http_client::{HttpClient, HttpClientWithUrl, http, read_proxy_from_env};
+#[cfg(not(target_family = "wasm"))]
+use http_client::http;
+use http_client::{HttpClient, HttpClientWithUrl, http::Request, read_proxy_from_env};
 use parking_lot::{Mutex, RwLock};
 use postage::watch;
+#[cfg(not(target_family = "wasm"))]
 use proxy::{connect_proxy_stream, excluded_from_proxy};
 use rand::prelude::*;
 use release_channel::{AppVersion, ReleaseChannel};
@@ -46,14 +57,16 @@ use std::{
         Arc, LazyLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 use std::{cmp, pin::Pin};
 use telemetry::Telemetry;
 use thiserror::Error;
+#[cfg(not(target_family = "wasm"))]
 use tokio::net::TcpStream;
 use url::Url;
 use util::{ConnectionResult, ResultExt};
+use web_time::Instant;
 
 pub use llm_token::*;
 pub use rpc::*;
@@ -62,6 +75,7 @@ pub use user::*;
 
 static ZED_SERVER_URL: LazyLock<Option<String>> =
     LazyLock::new(|| std::env::var("ZED_SERVER_URL").ok());
+#[cfg(not(target_family = "wasm"))]
 static ZED_RPC_URL: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("ZED_RPC_URL").ok());
 
 pub static IMPERSONATE_LOGIN: LazyLock<Option<String>> = LazyLock::new(|| {
@@ -244,14 +258,17 @@ pub enum EstablishConnectionError {
     Unauthorized,
     #[error("{0}")]
     Other(#[from] anyhow::Error),
+    #[cfg(not(target_family = "wasm"))]
     #[error("{0}")]
     InvalidHeaderValue(#[from] async_tungstenite::tungstenite::http::header::InvalidHeaderValue),
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    #[cfg(not(target_family = "wasm"))]
     #[error("{0}")]
     Websocket(#[from] async_tungstenite::tungstenite::http::Error),
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl From<WebsocketError> for EstablishConnectionError {
     fn from(error: WebsocketError) -> Self {
         if let WebsocketError::Http(response) = &error {
@@ -1269,6 +1286,7 @@ impl Client {
         self.establish_websocket_connection(credentials, cx)
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn rpc_url(
         &self,
         http: Arc<HttpClientWithUrl>,
@@ -1312,6 +1330,20 @@ impl Client {
         }
     }
 
+    /// The collaboration server authenticates through a header, which browsers cannot add to
+    /// WebSocket requests.
+    #[cfg(target_family = "wasm")]
+    fn establish_websocket_connection(
+        self: &Arc<Self>,
+        _credentials: &Credentials,
+        _cx: &AsyncApp,
+    ) -> Task<Result<Connection, EstablishConnectionError>> {
+        Task::ready(Err(EstablishConnectionError::Other(anyhow!(
+            "browsers cannot connect to the collaboration server"
+        ))))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     fn establish_websocket_connection(
         self: &Arc<Self>,
         credentials: &Credentials,
@@ -1416,6 +1448,16 @@ impl Client {
         })
     }
 
+    /// The sign-in page redirects to a local HTTP server, which browsers cannot start.
+    #[cfg(target_family = "wasm")]
+    pub fn authenticate_with_browser(
+        self: &Arc<Self>,
+        _cx: &AsyncApp,
+    ) -> Task<Result<Credentials>> {
+        Task::ready(Err(anyhow!("signing in is not supported in browsers")))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub fn authenticate_with_browser(self: &Arc<Self>, cx: &AsyncApp) -> Task<Result<Credentials>> {
         let http = self.http.clone();
         let this = self.clone();
@@ -1547,6 +1589,7 @@ impl Client {
         })
     }
 
+    #[cfg(not(target_family = "wasm"))]
     async fn authenticate_as_admin(
         self: &Arc<Self>,
         http: Arc<HttpClientWithUrl>,

@@ -21,7 +21,7 @@ use rpc::{
 };
 use settings::WorktreeId;
 use task::Shell;
-use util::{ResultExt as _, rel_path::RelPath};
+use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
 
 use crate::{
     ProjectEnvironment, ProjectPath,
@@ -155,7 +155,7 @@ impl ToolchainStore {
         language_name: LanguageName,
         cx: &mut Context<Self>,
     ) -> Task<Result<Toolchain>> {
-        debug_assert!(abs_path.is_absolute());
+        debug_assert!(PathStyle::local().is_absolute(&abs_path));
         match &self.mode {
             ToolchainStoreInner::Local(local) => local.update(cx, |this, cx| {
                 this.resolve_toolchain(abs_path, language_name, cx)

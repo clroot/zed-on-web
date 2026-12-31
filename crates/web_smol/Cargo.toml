@@ -1,0 +1,18 @@
+[package]
+name = "web_smol"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/web_smol.rs"
+doctest = false
+
+[dependencies]
+async-channel.workspace = true
+async-lock.workspace = true
+futures-lite.workspace = true

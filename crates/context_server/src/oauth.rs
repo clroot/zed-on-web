@@ -20,6 +20,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use async_trait::async_trait;
 use base64::Engine as _;
 use futures::AsyncReadExt as _;
+#[cfg(not(target_family = "wasm"))]
 use futures::FutureExt as _;
 use futures::channel::mpsc;
 use futures::future::BoxFuture;
@@ -32,6 +33,18 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use url::Url;
+
+fn current_time() -> SystemTime {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        SystemTime::now()
+    }
+    // The standard library's clock panics in browsers.
+    #[cfg(target_family = "wasm")]
+    {
+        web_time::web::SystemTimeExt::to_std(web_time::SystemTime::now())
+    }
+}
 
 /// The CIMD URL where Zed's OAuth client metadata document is hosted.
 pub const CIMD_URL: &str = "https://zed.dev/oauth/client-metadata.json";
@@ -624,7 +637,7 @@ impl TokenResponse {
     pub fn into_tokens(self) -> OAuthTokens {
         let expires_at = self
             .expires_in
-            .map(|secs| SystemTime::now() + Duration::from_secs(secs));
+            .map(|secs| current_time() + Duration::from_secs(secs));
         OAuthTokens {
             access_token: self.access_token,
             refresh_token: self.refresh_token,
@@ -1078,6 +1091,7 @@ impl std::fmt::Debug for OAuthCallback {
 }
 
 impl OAuthCallback {
+    #[cfg(not(target_family = "wasm"))]
     /// Parse the query string from a callback URL like
     /// `http://127.0.0.1:<port>/callback?code=...&state=...`.
     pub fn parse_query(query: &str) -> Result<Self> {
@@ -1087,6 +1101,11 @@ impl OAuthCallback {
             state: params.state,
         })
     }
+}
+
+#[cfg(target_family = "wasm")]
+pub fn start_callback_server() -> Result<(String, BoxFuture<'static, Result<OAuthCallback>>)> {
+    Err(anyhow!("browsers cannot start an OAuth callback server"))
 }
 
 /// Start a loopback HTTP server to receive the OAuth authorization callback.
@@ -1103,6 +1122,7 @@ impl OAuthCallback {
 ///
 /// The callback server shuts down when the returned future is dropped (e.g.
 /// because the authentication task was cancelled), or after a timeout.
+#[cfg(not(target_family = "wasm"))]
 pub fn start_callback_server() -> Result<(String, BoxFuture<'static, Result<OAuthCallback>>)> {
     let (redirect_uri, rx) = oauth_callback_server::start_oauth_callback_server()?;
     let future = async move {
@@ -1224,7 +1244,7 @@ impl McpOAuthTokenProvider {
 
     fn access_token_is_expired(tokens: &OAuthTokens) -> bool {
         tokens.expires_at.is_some_and(|expires_at| {
-            SystemTime::now()
+            current_time()
                 .checked_add(Duration::from_secs(30))
                 .is_some_and(|now_with_buffer| expires_at <= now_with_buffer)
         })

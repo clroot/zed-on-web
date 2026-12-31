@@ -56,8 +56,8 @@ pub use language_core::{
     DecreaseIndentConfig, Grammar, GrammarId, HighlightsConfig, IndentConfig, InjectionConfig,
     InjectionPatternConfig, JsxTagAutoCloseConfig, LanguageConfig, LanguageConfigOverride,
     LanguageId, LanguageMatcher, OrderedListConfig, OutlineConfig, Override, OverrideConfig,
-    OverrideEntry, RedactionConfig, RunnableCapture, RunnableConfig, SoftWrap, Symbol,
-    TaskListConfig, TextObject, TextObjectConfig, WrapCharactersConfig, default_true,
+    OverrideEntry, RedactionConfig, RunnableCapture, RunnableConfig, SendableLanguage, SoftWrap,
+    Symbol, TaskListConfig, TextObject, TextObjectConfig, WrapCharactersConfig, default_true,
     deserialize_regex, deserialize_regex_vec, regex_json_schema, regex_vec_json_schema,
     serialize_regex,
 };
@@ -102,7 +102,9 @@ pub use toolchain::{
     LanguageToolchainStore, LocalLanguageToolchainStore, Toolchain, ToolchainList, ToolchainLister,
     ToolchainMetadata, ToolchainScope,
 };
-use tree_sitter::{self, QueryCursor, WasmStore, wasmtime};
+use tree_sitter::{self, QueryCursor};
+#[cfg(not(target_family = "wasm"))]
+use tree_sitter::{WasmStore, wasmtime};
 use util::paths::PathStyle;
 use util::rel_path::RelPath;
 
@@ -135,15 +137,42 @@ pub(crate) fn to_settings_soft_wrap(value: language_core::SoftWrap) -> settings:
 }
 
 static QUERY_CURSORS: Mutex<Vec<QueryCursor>> = Mutex::new(vec![]);
+#[cfg(not(target_family = "wasm"))]
 static PARSERS: Mutex<Vec<Parser>> = Mutex::new(vec![]);
+
+// Parsers can't be sent to other threads in browsers.
+#[cfg(target_family = "wasm")]
+thread_local! {
+    static PARSERS: std::cell::RefCell<Vec<Parser>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn pop_parser() -> Option<Parser> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        PARSERS.lock().pop()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        PARSERS.with_borrow_mut(Vec::pop)
+    }
+}
+
+fn push_parser(parser: Parser) {
+    #[cfg(not(target_family = "wasm"))]
+    PARSERS.lock().push(parser);
+    #[cfg(target_family = "wasm")]
+    PARSERS.with_borrow_mut(|parsers| parsers.push(parser));
+}
 
 #[ztracing::instrument(skip_all)]
 pub fn with_parser<F, R>(func: F) -> R
 where
     F: FnOnce(&mut Parser) -> R,
 {
-    let mut parser = PARSERS.lock().pop().unwrap_or_else(|| {
+    let mut parser = pop_parser().unwrap_or_else(|| {
+        #[cfg_attr(target_family = "wasm", allow(unused_mut))]
         let mut parser = Parser::new();
+        #[cfg(not(target_family = "wasm"))]
         parser
             .set_wasm_store(WasmStore::new(&WASM_ENGINE).unwrap())
             .unwrap();
@@ -157,7 +186,7 @@ where
     parser.reset();
     parser.set_included_ranges(&[]).unwrap();
     let result = func(&mut parser);
-    PARSERS.lock().push(parser);
+    push_parser(parser);
     result
 }
 
@@ -169,6 +198,7 @@ where
     func(cursor.deref_mut())
 }
 
+#[cfg(not(target_family = "wasm"))]
 static WASM_ENGINE: LazyLock<wasmtime::Engine> = LazyLock::new(|| {
     wasmtime::Engine::new(&wasmtime::Config::new()).expect("Failed to create Wasmtime engine")
 });
@@ -977,7 +1007,7 @@ pub struct Language {
 }
 
 impl Language {
-    pub fn new(config: LanguageConfig, ts_language: Option<tree_sitter::Language>) -> Self {
+    pub fn new(config: LanguageConfig, ts_language: Option<SendableLanguage>) -> Self {
         Self::new_with_id(LanguageId::new(), config, ts_language)
     }
 
@@ -988,7 +1018,7 @@ impl Language {
     fn new_with_id(
         id: LanguageId,
         config: LanguageConfig,
-        ts_language: Option<tree_sitter::Language>,
+        ts_language: Option<SendableLanguage>,
     ) -> Self {
         Self {
             id,
@@ -1226,15 +1256,17 @@ impl Language {
         if let Some(grammar) = self.grammar.take() {
             let grammar =
                 Arc::try_unwrap(grammar).map_err(|_| anyhow::anyhow!("cannot mutate grammar"))?;
-            let language = grammar.parseable_language()?;
+            let language = grammar.sendable_language();
             let tasks = queries.into_pending().into_iter().map(|mut query| {
                 let language = language.clone();
                 executor.spawn(async move {
+                    #[cfg(target_family = "wasm")]
+                    let language = language.resolve()?;
                     query.compile(&language);
-                    query
+                    anyhow::Ok(query)
                 })
             });
-            let pending = futures::future::join_all(tasks).await;
+            let pending = futures::future::try_join_all(tasks).await?;
             let grammar = grammar.with_pending_queries(pending, &mut self.config)?;
             self.grammar = Some(Arc::new(grammar));
         }
@@ -1495,7 +1527,7 @@ impl HighlightSource for str {
 
     fn parse(&self, grammar: &Grammar) -> Result<Tree> {
         with_parser(|parser| {
-            parser.set_language(&grammar.ts_language)?;
+            parser.set_language(&grammar.parseable_language()?)?;
             parser
                 .parse(self, None)
                 .context("tree-sitter returned no tree")
@@ -1527,7 +1559,7 @@ impl HighlightSource for Rope {
 
 pub(crate) fn parse_text(grammar: &Grammar, text: &Rope, old_tree: Option<Tree>) -> Result<Tree> {
     with_parser(|parser| {
-        parser.set_language(&grammar.ts_language)?;
+        parser.set_language(&grammar.parseable_language()?)?;
         let mut chunks = text.chunks_in_range(0..text.len());
         parser
             .parse_with_options(

@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use collections::{HashMap, HashSet};
@@ -17,6 +17,7 @@ use rpc::proto;
 use serde::Deserialize;
 use settings::WorktreeId;
 use util::ResultExt as _;
+use web_time::Instant;
 
 use crate::{LanguageServerLogType, LspStore, Project, ProjectItem as _};
 

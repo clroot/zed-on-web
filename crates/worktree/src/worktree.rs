@@ -1,3 +1,6 @@
+// Browsers only open remote worktrees, which leaves what scans local ones without a caller.
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
+
 mod ignore;
 mod worktree_settings;
 
@@ -71,7 +74,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 use sum_tree::{Bias, Dimensions, Edit, KeyedItem, SeekTarget, SumTree, Summary, TreeMap, TreeSet};
 use text::{LineEnding, Rope};
@@ -80,6 +83,7 @@ use util::{
     paths::{PathMatcher, PathStyle, SanitizedPath, home_dir},
     rel_path::{RelPath, RelPathBuf},
 };
+use web_time::Instant;
 pub use worktree_settings::WorktreeSettings;
 
 pub const FS_WATCH_LATENCY: Duration = Duration::from_millis(100);
@@ -499,6 +503,20 @@ pub enum Event {
 impl EventEmitter<Event> for Worktree {}
 
 impl Worktree {
+    #[cfg(target_family = "wasm")]
+    pub async fn local(
+        path: impl Into<Arc<Path>>,
+        _visible: bool,
+        _fs: Arc<dyn Fs>,
+        _next_entry_id: Arc<AtomicUsize>,
+        _scanning_enabled: bool,
+        _worktree_id: WorktreeId,
+        _cx: &mut AsyncApp,
+    ) -> Result<Entity<Self>> {
+        anyhow::bail!("browsers cannot open {:?} as a local worktree", path.into())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub async fn local(
         path: impl Into<Arc<Path>>,
         visible: bool,
@@ -1366,6 +1384,16 @@ impl LocalWorktree {
         self.refresh_entries_for_paths(always_included_entries);
     }
 
+    #[cfg(target_family = "wasm")]
+    fn start_background_scanner(
+        &mut self,
+        _scan_requests_rx: async_channel::Receiver<ScanRequest>,
+        _path_prefixes_to_scan_rx: async_channel::Receiver<PathPrefixScanRequest>,
+        _cx: &Context<Worktree>,
+    ) {
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     fn start_background_scanner(
         &mut self,
         scan_requests_rx: async_channel::Receiver<ScanRequest>,
@@ -4530,6 +4558,7 @@ impl<'a> sum_tree::Dimension<'a, EntrySummary> for PathKey {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone)]
 struct BackgroundScanner {
     state: Arc<async_lock::Mutex<BackgroundScannerState>>,
@@ -4558,6 +4587,7 @@ enum BackgroundScannerPhase {
     Events,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl BackgroundScanner {
     async fn run(&mut self, mut fs_events_rx: Pin<Box<dyn Send + Stream<Item = Vec<PathEvent>>>>) {
         let root_abs_path;
@@ -7442,7 +7472,7 @@ fn parse_gitfile(content: &str) -> anyhow::Result<&Path> {
 }
 
 fn resolve_gitfile_path(dot_git_abs_path: &Path, gitfile_path: &Path) -> PathBuf {
-    if gitfile_path.is_absolute() {
+    if PathStyle::local().is_absolute(gitfile_path) {
         gitfile_path.into()
     } else {
         dot_git_abs_path
@@ -7454,7 +7484,7 @@ fn resolve_gitfile_path(dot_git_abs_path: &Path, gitfile_path: &Path) -> PathBuf
 
 fn resolve_commondir_path(repository_dir_abs_path: &Path, commondir_path: &str) -> PathBuf {
     let commondir_path = Path::new(commondir_path.trim());
-    if commondir_path.is_absolute() {
+    if PathStyle::local().is_absolute(commondir_path) {
         commondir_path.into()
     } else {
         repository_dir_abs_path.join(commondir_path)
@@ -7713,7 +7743,7 @@ async fn is_delta_clone(common_dir_abs_path: &Path, fs: &dyn Fs) -> Result<bool>
 
 fn alternate_source_common_dir(alternate: &str) -> Option<&Path> {
     let source_objects_dir = Path::new(alternate);
-    if !source_objects_dir.is_absolute()
+    if !PathStyle::local().is_absolute(source_objects_dir)
         || source_objects_dir.file_name() != Some(OsStr::new(OBJECTS_DIR))
     {
         return None;

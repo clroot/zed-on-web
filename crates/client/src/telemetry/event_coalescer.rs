@@ -1,7 +1,8 @@
+use std::sync::Arc;
 use std::time;
-use std::{sync::Arc, time::Instant};
 
 use clock::SystemClock;
+use web_time::Instant;
 
 const COALESCE_TIMEOUT: time::Duration = time::Duration::from_secs(20);
 const SIMULATED_DURATION_FOR_SINGLE_EVENT: time::Duration = time::Duration::from_millis(1);

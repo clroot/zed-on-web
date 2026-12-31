@@ -17,7 +17,7 @@ util::fs_embed! {
 /// Each grammar is registered as a `(&str, tree_sitter_language::LanguageFn)` pair.
 /// This must be called before loading language configs/queries.
 #[cfg(feature = "load-grammars")]
-pub fn native_grammars() -> Vec<(&'static str, tree_sitter::Language)> {
+pub fn native_grammars() -> Vec<(&'static str, language_core::SendableLanguage)> {
     vec![
         ("bash", tree_sitter_bash::LANGUAGE.into()),
         ("c", tree_sitter_c::LANGUAGE.into()),

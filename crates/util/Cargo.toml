@@ -49,6 +49,10 @@ async-fs.workspace = true
 walkdir.workspace = true
 dirs.workspace = true
 
+[target.'cfg(target_family = "wasm")'.dependencies]
+futures.workspace = true
+web_smol.workspace = true
+
 [target.'cfg(any(unix, not(target_family = "wasm")))'.dependencies]
 log.workspace = true
 

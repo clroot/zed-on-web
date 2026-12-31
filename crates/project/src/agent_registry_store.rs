@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use collections::HashMap;
@@ -14,6 +14,7 @@ use http_client::{AsyncBody, HttpClient, StatusCode};
 use serde::Deserialize;
 use settings::Settings as _;
 use util::ResultExt;
+use web_time::Instant;
 
 use crate::{AgentId, DisableAiSettings};
 

@@ -1,15 +1,19 @@
 use crate::available_languages::{AvailableLanguage, LanguageOrigin};
+#[cfg(not(target_family = "wasm"))]
+use crate::with_parser;
 use crate::{
     CachedLspAdapter, File, Language, LanguageConfig, LanguageId, LanguageMatcher,
     LanguageServerName, LspAdapter, ManifestName, PLAIN_TEXT, ToolchainLister,
     available_languages::AvailableLanguages, language_settings::all_language_settings,
-    task_context::ContextProvider, with_parser,
+    task_context::ContextProvider,
 };
-use anyhow::{Context as _, Result, anyhow};
+#[cfg(not(target_family = "wasm"))]
+use anyhow::Context as _;
+use anyhow::{Result, anyhow};
 use collections::{FxHashMap, HashMap, HashSet, hash_map};
 pub use language_core::{
     BinaryStatus, LanguageName, LanguageQueries, LanguageServerStatusUpdate, QueryFile,
-    QueryFileContents, QueryFiles, ServerHealth,
+    QueryFileContents, QueryFiles, SendableLanguage, ServerHealth,
 };
 use settings::{AllLanguageSettingsContent, LanguageSettingsContent};
 
@@ -25,15 +29,18 @@ use parking_lot::{Mutex, RwLock};
 use postage::watch;
 use smallvec::SmallVec;
 
+#[cfg(not(target_family = "wasm"))]
+use std::ffi::OsStr;
 use std::{
-    ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
 };
 use text::Rope;
 use theme::Theme;
 
-use util::{maybe, post_inc};
+#[cfg(not(target_family = "wasm"))]
+use util::maybe;
+use util::post_inc;
 
 pub struct LanguageRegistry {
     state: RwLock<LanguageRegistryState>,
@@ -125,11 +132,11 @@ pub struct FakeLanguageServerEntry {
 }
 
 enum AvailableGrammar {
-    Native(tree_sitter::Language),
-    Loaded(#[allow(unused)] PathBuf, tree_sitter::Language),
+    Native(SendableLanguage),
+    Loaded(#[allow(unused)] PathBuf, SendableLanguage),
     Loading(
         #[allow(unused)] PathBuf,
-        Vec<oneshot::Sender<Result<tree_sitter::Language, Arc<anyhow::Error>>>>,
+        Vec<oneshot::Sender<Result<SendableLanguage, Arc<anyhow::Error>>>>,
     ),
     Unloaded(PathBuf),
     LoadFailed(Arc<anyhow::Error>),
@@ -533,7 +540,7 @@ impl LanguageRegistry {
     /// grammar controls how the source code is parsed.
     pub fn register_native_grammars(
         &self,
-        grammars: impl IntoIterator<Item = (impl Into<Arc<str>>, impl Into<tree_sitter::Language>)>,
+        grammars: impl IntoIterator<Item = (impl Into<Arc<str>>, impl Into<SendableLanguage>)>,
     ) {
         self.state.write().grammars.extend(
             grammars
@@ -929,7 +936,7 @@ impl LanguageRegistry {
     fn get_or_load_grammar(
         self: &Arc<Self>,
         name: Arc<str>,
-    ) -> impl Future<Output = Result<tree_sitter::Language>> {
+    ) -> impl Future<Output = Result<SendableLanguage>> {
         let span = ztracing::debug_span!("get_or_load_grammar", name = &*name.clone());
         let _enter = span.enter();
         let (tx, rx) = oneshot::channel();
@@ -953,6 +960,14 @@ impl LanguageRegistry {
                     *grammar = AvailableGrammar::Loading(wasm_path.clone(), vec![tx]);
                     self.executor
                         .spawn(async move {
+                            #[cfg(target_family = "wasm")]
+                            let grammar_result: Result<
+                                SendableLanguage,
+                                _,
+                            > = Err(Arc::new(anyhow!(
+                                "browsers cannot load the grammar at {wasm_path:?}"
+                            )));
+                            #[cfg(not(target_family = "wasm"))]
                             let grammar_result = maybe!({
                                 let wasm_bytes = std::fs::read(&wasm_path)?;
                                 let grammar_name = wasm_path

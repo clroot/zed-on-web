@@ -1084,19 +1084,20 @@ impl PathInclusionMatcher {
         // We scan if the current path is a descendant of an include prefix
         // OR if the current path is an ancestor of an include prefix (we need to go deeper to find it).
         let is_included = self.included.iter().any(|prefix| {
-            let (prefix_matches_entry, entry_matches_prefix) = if prefix.is_absolute() {
-                (
-                    prefix.starts_with(&**as_abs_path),
-                    as_abs_path.starts_with(prefix),
-                )
-            } else {
-                RelPath::new(prefix, snapshot.path_style()).map_or((false, false), |prefix| {
+            let (prefix_matches_entry, entry_matches_prefix) =
+                if snapshot.path_style().is_absolute(prefix) {
                     (
-                        prefix.starts_with(entry_path),
-                        entry_path.starts_with(&prefix),
+                        prefix.starts_with(&**as_abs_path),
+                        as_abs_path.starts_with(prefix),
                     )
-                })
-            };
+                } else {
+                    RelPath::new(prefix, snapshot.path_style()).map_or((false, false), |prefix| {
+                        (
+                            prefix.starts_with(entry_path),
+                            entry_path.starts_with(&prefix),
+                        )
+                    })
+                };
 
             // Logic:
             // 1. entry_matches_prefix: We are inside the target zone (e.g. glob: src/, current: src/lib/). Keep scanning.
@@ -1150,7 +1151,7 @@ impl<T: 'static + Send> AdaptiveBatcher<T> {
             let mut items_produced_so_far = 0_u64;
 
             let mut _schedule_flush_after_delay: Option<Task<()>> = None;
-            let _time_elapsed_since_start_of_search = std::time::Instant::now();
+            let _time_elapsed_since_start_of_search = web_time::Instant::now();
             let mut flush = pin!(flush_batch_rx);
             let mut terminating = false;
             loop {

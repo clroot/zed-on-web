@@ -1,5 +1,8 @@
 mod input_handler;
 
+#[cfg(target_family = "wasm")]
+extern crate web_lsp_types as lsp_types;
+
 pub use lsp_types::request::*;
 pub use lsp_types::*;
 
@@ -37,9 +40,10 @@ use std::{
         atomic::{AtomicI32, Ordering::SeqCst},
     },
     task::Poll,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use util::{ConnectionResult, redact};
+use web_time::Instant;
 
 const JSON_RPC_VERSION: &str = "2.0";
 const CONTENT_LEN_HEADER: &str = "Content-Length: ";
@@ -94,8 +98,18 @@ pub enum IoKind {
 #[derive(Clone, Serialize)]
 pub struct LanguageServerBinary {
     pub path: PathBuf,
+    #[cfg_attr(target_family = "wasm", serde(serialize_with = "serialize_arguments"))]
     pub arguments: Vec<OsString>,
     pub env: Option<HashMap<String, String>>,
+}
+
+/// Serde only supports `OsString` on Unix and Windows.
+#[cfg(target_family = "wasm")]
+fn serialize_arguments<S: serde::Serializer>(
+    arguments: &[OsString],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(arguments.iter().map(|argument| argument.to_string_lossy()))
 }
 
 /// Configures the search (and installation) of language servers.
@@ -893,7 +907,8 @@ impl LanguageServer {
 
         #[allow(deprecated)]
         InitializeParams {
-            process_id: Some(std::process::id()),
+            // Asking for the ID panics in browsers.
+            process_id: (!cfg!(target_family = "wasm")).then(std::process::id),
             root_path: Some(
                 self.root_uri
                     .to_file_path()
@@ -1709,7 +1724,11 @@ impl LanguageServer {
             .unwrap()
         }));
 
+        #[cfg(not(target_family = "wasm"))]
         outbound_tx.send_blocking(message)?;
+        // The channel is unbounded, so sending never has to wait.
+        #[cfg(target_family = "wasm")]
+        outbound_tx.try_send(message)?;
         Ok(())
     }
 

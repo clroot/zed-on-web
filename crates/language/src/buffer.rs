@@ -57,7 +57,7 @@ use std::{
     path::PathBuf,
     rc,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
     vec,
 };
 use sum_tree::TreeMap;
@@ -73,6 +73,7 @@ use theme::{ActiveTheme as _, SyntaxTheme};
 #[cfg(any(test, feature = "test-support"))]
 use util::RandomCharIter;
 use util::{RangeExt, debug_panic, maybe, paths::PathStyle, rel_path::RelPath};
+use web_time::Instant;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use {tree_sitter_python, tree_sitter_rust, tree_sitter_typescript};
@@ -2022,6 +2023,10 @@ impl Buffer {
     fn request_autoindent(&mut self, cx: &mut Context<Self>, block_budget: Option<Duration>) {
         if let Some(indent_sizes) = self.compute_autoindents() {
             let indent_sizes = cx.background_spawn(indent_sizes);
+            // Browsers cannot block their only thread to wait for the background.
+            #[cfg(target_family = "wasm")]
+            let block_budget = block_budget.and(None::<Duration>);
+            #[cfg_attr(target_family = "wasm", allow(unused_variables))]
             let Some(block_budget) = block_budget else {
                 self.pending_autoindent = Some(cx.spawn(async move |this, cx| {
                     let indent_sizes = indent_sizes.await;
@@ -2032,6 +2037,7 @@ impl Buffer {
                 }));
                 return;
             };
+            #[cfg(not(target_family = "wasm"))]
             match cx
                 .foreground_executor()
                 .block_with_timeout(block_budget, indent_sizes)

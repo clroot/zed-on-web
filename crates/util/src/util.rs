@@ -1,9 +1,10 @@
 #[cfg(test)]
 extern crate self as util;
+#[cfg(target_family = "wasm")]
+extern crate web_smol as smol;
 
 #[cfg(not(target_family = "wasm"))]
 pub mod archive;
-#[cfg(not(target_family = "wasm"))]
 pub mod command;
 #[cfg(not(target_family = "wasm"))]
 pub mod fs;
@@ -12,10 +13,11 @@ pub mod libc_type;
 #[cfg(not(target_family = "wasm"))]
 pub mod process;
 pub mod shell;
-#[cfg(not(target_family = "wasm"))]
 pub mod shell_builder;
 #[cfg(not(target_family = "wasm"))]
 pub mod shell_env;
+#[cfg(target_family = "wasm")]
+mod web_native;
 
 pub mod disambiguate;
 pub mod markdown;
@@ -44,6 +46,8 @@ use unicase::UniCase;
 pub use gpui_util::*;
 pub use path::PathExt;
 pub use path::rel_path;
+#[cfg(target_family = "wasm")]
+pub use web_native::{archive, fs, process, shell_env};
 
 #[cfg(any(test, feature = "test-support"))]
 pub use util_macros::{line_endings, path, uri};

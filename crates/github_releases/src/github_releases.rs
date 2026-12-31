@@ -13,6 +13,8 @@ use futures::{AsyncRead, AsyncSeekExt, AsyncWrite, io::BufReader};
 use gpui::{BackgroundExecutor, Task};
 use http_client::HttpClient;
 use sha2::{Digest, Sha256};
+#[cfg(target_family = "wasm")]
+use web_smol::fs as async_fs;
 
 fn sha256_matches(actual: &str, expected: &str) -> bool {
     actual.eq_ignore_ascii_case(expected)
@@ -97,6 +99,10 @@ async fn download_to_directory(
     destination_path: &Path,
     asset: ServerAsset,
 ) -> Result<()> {
+    anyhow::ensure!(
+        !cfg!(target_family = "wasm"),
+        "browsers cannot install {url}"
+    );
     log::info!("downloading {url} into {destination_path:?}");
     let mut response = http_client
         .get(url, Default::default(), true)

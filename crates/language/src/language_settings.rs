@@ -26,6 +26,7 @@ use settings::{RegisterSetting, Settings, SettingsLocation, SettingsStore, merge
 use shellexpand;
 use std::{num::NonZeroU32, path::Path, sync::Arc, time::Duration};
 use text::ToOffset;
+use util::paths::PathStyle;
 
 /// Returns the settings for all languages from the provided file.
 pub fn all_language_settings<'a>(
@@ -1034,7 +1035,7 @@ impl settings::Settings for AllLanguageSettings {
                         let expanded_g = shellexpand::tilde(g).into_owned();
                         Some(DisabledGlob {
                             matcher: globset::Glob::new(&expanded_g).ok()?.compile_matcher(),
-                            is_absolute: Path::new(&expanded_g).is_absolute(),
+                            is_absolute: PathStyle::local().is_absolute(Path::new(&expanded_g)),
                         })
                     })
                     .collect(),
@@ -1477,7 +1478,8 @@ mod tests {
                             matcher: globset::Glob::new(&expanded_glob_str)
                                 .unwrap()
                                 .compile_matcher(),
-                            is_absolute: Path::new(&expanded_glob_str).is_absolute(),
+                            is_absolute: PathStyle::local()
+                                .is_absolute(Path::new(&expanded_glob_str)),
                         }
                     })
                     .collect(),

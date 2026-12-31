@@ -1,3 +1,6 @@
+#[cfg(target_family = "wasm")]
+extern crate web_smol as smol;
+
 pub mod agent_registry_store;
 pub mod agent_server_store;
 pub mod bookmark_store;
@@ -244,6 +247,7 @@ pub struct Project {
     buffers_needing_diff: HashSet<WeakEntity<Buffer>>,
     git_diff_debouncer: DebouncedDelay<Self>,
     remotely_created_models: Arc<Mutex<RemotelyCreatedModels>>,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     terminals: Terminals,
     node: Option<Entity<ManagedResourceStore>>,
     search_history: SearchHistory,
@@ -1482,6 +1486,7 @@ impl Project {
                 buffers_needing_diff: Default::default(),
                 git_diff_debouncer: DebouncedDelay::new(),
                 terminals: Terminals {
+                    #[cfg(not(target_family = "wasm"))]
                     local_handles: Vec::new(),
                 },
                 node: Some(node),
@@ -1725,6 +1730,7 @@ impl Project {
                 buffers_needing_diff: Default::default(),
                 git_diff_debouncer: DebouncedDelay::new(),
                 terminals: Terminals {
+                    #[cfg(not(target_family = "wasm"))]
                     local_handles: Vec::new(),
                 },
                 node: Some(node),
@@ -2021,6 +2027,7 @@ impl Project {
                 buffers_needing_diff: Default::default(),
                 git_diff_debouncer: DebouncedDelay::new(),
                 terminals: Terminals {
+                    #[cfg(not(target_family = "wasm"))]
                     local_handles: Vec::new(),
                 },
                 node: None,
@@ -5067,11 +5074,15 @@ impl Project {
     }
 
     /// Attempts to convert the input path to a WSL path if this is a wsl remote project and the input path is a host windows path.
+    #[cfg_attr(target_family = "wasm", allow(unused_variables))]
     pub fn try_windows_path_to_wsl(
         &self,
         abs_path: &Path,
         cx: &App,
     ) -> impl Future<Output = Result<PathBuf>> + use<> {
+        #[cfg(target_family = "wasm")]
+        let fut = Either::<futures::future::Ready<Result<String>>, _>::Right(abs_path.to_owned());
+        #[cfg(not(target_family = "wasm"))]
         let fut = if cfg!(windows)
             && let (
                 ProjectClientState::Local | ProjectClientState::Shared { .. },

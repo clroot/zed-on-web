@@ -1366,6 +1366,15 @@ pub struct GitCommitTemplate {
     pub template: String,
 }
 
+/// Browsers cannot read git's configuration, so the author is left for the remote host to decide.
+#[cfg(target_family = "wasm")]
+pub async fn get_git_committer(_cx: &AsyncApp) -> GitCommitter {
+    GitCommitter {
+        name: None,
+        email: None,
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub async fn get_git_committer(cx: &AsyncApp) -> GitCommitter {
     if cfg!(any(feature = "test-support", test)) {

@@ -16,9 +16,10 @@ use std::{
         Arc,
         atomic::{AtomicI32, Ordering::SeqCst},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 use util::{ResultExt, TryFutureExt};
+use web_time::Instant;
 
 use crate::{
     oauth::WwwAuthenticate,
@@ -111,6 +112,7 @@ struct AnyResponse<'a> {
     result: Option<&'a RawValue>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Response<T> {
     pub jsonrpc: &'static str,
@@ -119,6 +121,7 @@ pub(crate) struct Response<T> {
     pub value: CspResult<T>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CspResult<T> {

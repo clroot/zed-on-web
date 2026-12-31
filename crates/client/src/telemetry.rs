@@ -18,7 +18,6 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io::Write;
 use std::sync::LazyLock;
-use std::time::Instant;
 use std::{env, mem, path::PathBuf, sync::Arc, time::Duration};
 use telemetry_events::{Event, EventRequestBody, EventWrapper};
 
@@ -33,6 +32,7 @@ pub struct HistoricalEvents {
     pub parse_error_count: usize,
 }
 use util::ResultExt as _;
+use web_time::Instant;
 use worktree::{UpdatedEntriesSet, WorktreeId};
 
 use self::event_coalescer::EventCoalescer;
@@ -131,6 +131,11 @@ pub fn os_name(cx: &App) -> String {
     {
         "Windows".to_string()
     }
+
+    #[cfg(target_family = "wasm")]
+    {
+        "Web".to_string()
+    }
 }
 
 /// Returns the OS name, guessing the display server from the environment.
@@ -154,6 +159,11 @@ pub fn guessed_os_name() -> String {
     #[cfg(target_os = "windows")]
     {
         "Windows".to_string()
+    }
+
+    #[cfg(target_family = "wasm")]
+    {
+        "Web".to_string()
     }
 }
 
@@ -223,6 +233,9 @@ pub fn os_version() -> String {
            } else {
                "unknown".to_string()
            }
+       }
+       target_family = "wasm" => {
+           "unknown".to_owned()
        }
     }
 }
@@ -445,7 +458,7 @@ impl Telemetry {
         drop(state);
 
         if let Some(mut last_event) = LAST_EVENT_TIME.try_lock() {
-            let current_time = std::time::Instant::now();
+            let current_time = Instant::now();
             let last_time = last_event.get_or_insert(current_time);
 
             if current_time.duration_since(*last_time) > Duration::from_secs(60 * 10) {

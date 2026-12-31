@@ -1,6 +1,9 @@
 #[cfg(all(test, unix))]
 mod system_node_tests;
 
+#[cfg(target_family = "wasm")]
+extern crate web_smol as smol;
+
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_compression::futures::bufread::GzipDecoder;
 use async_tar::Archive;

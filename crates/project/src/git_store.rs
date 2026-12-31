@@ -86,7 +86,7 @@ use std::{
         Arc,
         atomic::{self, AtomicU64},
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 use sum_tree::{Edit, SumTree, TreeMap};
 use task::Shell;
@@ -97,6 +97,7 @@ use util::{
     post_inc,
     rel_path::RelPath,
 };
+use web_time::Instant;
 pub use worktree::is_submodule_git_dir;
 use worktree::{
     File, PathChange, PathKey, PathProgress, PathSummary, PathTarget, ProjectEntryId,

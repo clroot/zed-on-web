@@ -1,4 +1,5 @@
 pub mod client;
+#[cfg(not(target_family = "wasm"))]
 pub mod listener;
 pub mod oauth;
 pub mod protocol;

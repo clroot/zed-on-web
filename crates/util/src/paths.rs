@@ -41,6 +41,13 @@ pub fn home_dir() -> &'static PathBuf {
     })
 }
 
+/// Browsers have no home directory, so paths are rooted in the virtual file system instead.
+#[cfg(target_family = "wasm")]
+pub fn home_dir() -> &'static PathBuf {
+    static HOME_DIR: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| PathBuf::from("/"));
+    &HOME_DIR
+}
+
 pub trait PathExt {
     /// Compacts a given file path by replacing the user's home directory
     /// prefix with a tilde (`~`).

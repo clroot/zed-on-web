@@ -75,6 +75,22 @@ impl ParseableLanguage {
     }
 }
 
+/// Statically linked grammars have the same address on every thread, but have to be looked up again
+/// because [`tree_sitter::Language`] is `!Send`.
+#[cfg(target_family = "wasm")]
+impl From<tree_sitter_language::LanguageFn> for ParseableLanguage {
+    fn from(language: tree_sitter_language::LanguageFn) -> Self {
+        Self::from_resolver(std::sync::Arc::new(move || Ok(language.into())))
+    }
+}
+
+/// A grammar in the form that can be sent between threads, which grammar crates' `LANGUAGE`
+/// constants convert into.
+#[cfg(not(target_family = "wasm"))]
+pub type SendableLanguage = tree_sitter::Language;
+#[cfg(target_family = "wasm")]
+pub type SendableLanguage = ParseableLanguage;
+
 impl std::fmt::Debug for ParseableLanguage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ParseableLanguage").finish_non_exhaustive()
@@ -358,6 +374,18 @@ impl Grammar {
         #[cfg(target_family = "wasm")]
         {
             self.parseable_language.resolve()
+        }
+    }
+
+    /// The grammar's language in a form that other threads can use.
+    pub fn sendable_language(&self) -> SendableLanguage {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.ts_language.clone()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.parseable_language.clone()
         }
     }
 

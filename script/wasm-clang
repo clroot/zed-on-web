@@ -13,7 +13,9 @@ done
 
 # The target has no libc. tree-sitter ships the few headers that grammars need and Cargo tells their
 # build scripts where to find them, but most published grammars don't pass that on to the compiler.
+# `wasm-libc.h` adds what a few of them use beyond those headers.
 if [ -n "${DEP_TREE_SITTER_LANGUAGE_WASM_HEADERS:-}" ]; then
-    exec "$compiler" "$@" -idirafter "$DEP_TREE_SITTER_LANGUAGE_WASM_HEADERS"
+    exec "$compiler" "$@" -idirafter "$DEP_TREE_SITTER_LANGUAGE_WASM_HEADERS" \
+        -include "$(dirname "$0")/wasm-libc.h"
 fi
 exec "$compiler" "$@"

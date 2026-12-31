@@ -1,3 +1,6 @@
+#[cfg(target_family = "wasm")]
+extern crate web_smol as smol;
+
 pub mod adapters;
 pub mod client;
 pub mod debugger_settings;

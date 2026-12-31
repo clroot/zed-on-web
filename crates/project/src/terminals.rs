@@ -1,3 +1,6 @@
+// The terminal emulator does not build for browsers.
+#![cfg_attr(target_family = "wasm", allow(unused_imports))]
+
 use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
 use gpui::{App, AppContext as _, Context, Entity, EntityId, Global, Task, WeakEntity};
@@ -15,6 +18,7 @@ use std::{
     time::Duration,
 };
 use task::{Shell, ShellBuilder, ShellKind, SpawnInTerminal};
+#[cfg(not(target_family = "wasm"))]
 use terminal::{
     Terminal, TerminalBuilder, TerminalMode, insert_zed_terminal_env,
     terminal_settings::TerminalSettings,
@@ -26,6 +30,7 @@ use util::{
 use crate::{Project, ProjectPath};
 
 pub struct Terminals {
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) local_handles: Vec<WeakEntity<terminal::Terminal>>,
 }
 
@@ -61,7 +66,10 @@ impl Project {
             None
         }
     }
+}
 
+#[cfg(not(target_family = "wasm"))]
+impl Project {
     pub fn create_terminal_task(
         &mut self,
         spawn_task: SpawnInTerminal,
@@ -720,11 +728,14 @@ impl Project {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Default)]
 struct RemoteTerminalLaunches(HashMap<EntityId, (WeakEntity<RemoteClient>, RemoteShellLaunch)>);
 
+#[cfg(not(target_family = "wasm"))]
 impl Global for RemoteTerminalLaunches {}
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone)]
 struct RemoteShellLaunch {
     program: Option<String>,
@@ -734,12 +745,14 @@ struct RemoteShellLaunch {
     activation_script: Vec<String>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct LaunchShell {
     shell: Shell,
     env: HashMap<String, String>,
     reservation: Option<StagedCommandReservation>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn create_remote_shell(
     launch: RemoteShellLaunch,
     remote_client: &Entity<RemoteClient>,
@@ -784,6 +797,7 @@ fn create_remote_shell(
     })
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn format_task_for_activation(
     spawn_task: &SpawnInTerminal,
     shell_kind: ShellKind,
@@ -810,6 +824,7 @@ fn format_task_for_activation(
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn quote_prepared_task_arg_for_activation<'a>(
     spawn_task: &SpawnInTerminal,
     shell_kind: ShellKind,
@@ -836,6 +851,7 @@ fn quote_prepared_task_arg_for_activation<'a>(
     shell_kind.try_quote(arg)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn quote_cmd_command_arg_for_outer_shell(arg: &str, shell_kind: ShellKind) -> Option<String> {
     match shell_kind {
         ShellKind::PowerShell | ShellKind::Pwsh => Some(format!("'{}'", arg.replace('\'', "''"))),
