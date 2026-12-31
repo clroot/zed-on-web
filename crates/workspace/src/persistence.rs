@@ -1,4 +1,6 @@
 pub mod model;
+#[cfg(target_family = "wasm")]
+mod web_trust;
 
 use std::{
     borrow::Cow,
@@ -12,7 +14,9 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use fs::Fs;
 
 use anyhow::{Context as _, Result, bail};
-use collections::{HashMap, HashSet, IndexSet};
+#[cfg(not(target_family = "wasm"))]
+use collections::HashSet;
+use collections::{HashMap, IndexSet};
 use db::{
     kvp::KeyValueStore,
     query,
@@ -20,11 +24,12 @@ use db::{
     sqlez_macros::sql,
 };
 use gpui::{Axis, Bounds, Task, WindowBounds, WindowId, point, size};
+#[cfg(not(target_family = "wasm"))]
+use project::trusted_worktrees::DbTrustedPaths;
 use project::{
     ProjectGroupKey,
     bookmark_store::SerializedBookmark,
     debugger::breakpoint_store::{BreakpointState, SourceBreakpoint},
-    trusted_worktrees::DbTrustedPaths,
 };
 
 use language::{LanguageName, Toolchain, ToolchainScope};
@@ -59,6 +64,7 @@ use self::model::{DockStructure, SerializedWorkspaceLocation, SessionWorkspace};
 // https://www.sqlite.org/limits.html
 // > <..> the maximum value of a host parameter number is SQLITE_MAX_VARIABLE_NUMBER,
 // > which defaults to <..> 32766 for SQLite versions after 3.32.0.
+#[cfg(not(target_family = "wasm"))]
 const MAX_QUERY_PLACEHOLDERS: usize = 32000;
 
 fn parse_timestamp(text: &str) -> DateTime<Utc> {
@@ -2664,6 +2670,7 @@ impl WorkspaceDb {
         }).await
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn save_trusted_worktrees(
         &self,
         trusted_worktrees: DbTrustedPaths,
@@ -2730,6 +2737,7 @@ VALUES {placeholders};"#
         Ok(())
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub fn fetch_trusted_worktrees(&self) -> Result<DbTrustedPaths> {
         let trusted_worktrees = self.trusted_worktrees()?;
         Ok(trusted_worktrees
@@ -2746,6 +2754,7 @@ VALUES {placeholders};"#
             }))
     }
 
+    #[cfg(not(target_family = "wasm"))]
     query! {
         fn trusted_worktrees() -> Result<Vec<(Option<PathBuf>, Option<String>, Option<String>, Option<String>, Option<u16>)>> {
             SELECT absolute_path, connection_kind, host, user, port
@@ -2753,12 +2762,14 @@ VALUES {placeholders};"#
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     query! {
         pub async fn clear_trusted_worktrees() -> Result<()> {
             DELETE FROM trusted_worktrees
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn has_undecided_restricted_worktrees(
         &self,
         abs_paths: Vec<Arc<Path>>,
@@ -2776,6 +2787,7 @@ VALUES {placeholders};"#
         .await
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn keep_worktrees_restricted(
         &self,
         abs_paths: Vec<Arc<Path>>,
@@ -2802,6 +2814,7 @@ VALUES {placeholders};"#
         }));
     }
 
+    #[cfg(not(target_family = "wasm"))]
     query! {
         pub(crate) async fn clear_restricted_worktrees() -> Result<()> {
             DELETE FROM restricted_worktrees
@@ -2809,6 +2822,7 @@ VALUES {placeholders};"#
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 type RemoteIdentityColumns = (
     Option<&'static str>,
     Option<String>,
@@ -2816,6 +2830,7 @@ type RemoteIdentityColumns = (
     Option<u16>,
 );
 
+#[cfg(not(target_family = "wasm"))]
 fn remote_identity_columns(
     connection_identity: Option<&RemoteConnectionIdentity<'_>>,
 ) -> RemoteIdentityColumns {
@@ -2846,10 +2861,6 @@ fn remote_identity_columns(
             Some(remote_user.to_string()),
             None,
         ),
-        #[cfg(target_family = "wasm")]
-        Some(RemoteConnectionIdentity::Web { url }) => {
-            (Some("web"), Some(url.to_string()), None, None)
-        }
         #[cfg(any(test, feature = "test-support"))]
         Some(RemoteConnectionIdentity::Mock { id }) => {
             (Some("mock"), Some(id.to_string()), None, None)
@@ -2857,6 +2868,7 @@ fn remote_identity_columns(
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn remote_identity_from_columns(
     kind: Option<String>,
     host: Option<String>,
@@ -2891,6 +2903,7 @@ fn remote_identity_from_columns(
     Some(Some(identity))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn is_worktree_kept_restricted(
     connection: &Connection,
     abs_path: &Path,

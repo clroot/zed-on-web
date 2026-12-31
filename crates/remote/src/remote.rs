@@ -20,7 +20,7 @@ pub use remote_identity::RemoteConnectionIdentity;
 pub use transport::docker::DockerConnectionOptions;
 pub use transport::ssh::{SshConnectionOptions, SshPortForwardOption};
 #[cfg(target_family = "wasm")]
-pub use transport::web::WebConnectionOptions;
+pub use transport::web::{WebConnectionOptions, retry_web_connections};
 pub use transport::wsl::WslConnectionOptions;
 #[cfg(target_os = "windows")]
 pub use transport::wsl::wsl_path_to_windows_path;

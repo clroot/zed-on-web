@@ -1210,3 +1210,79 @@ async fn test_workspace_is_not_exposed_to_network_without_token() -> Result<()> 
     assert!(String::from_utf8_lossy(&output.stderr).contains("--auth-token is required"));
     Ok(())
 }
+
+#[tokio::test]
+async fn test_client_files_are_negotiated_and_cached() -> Result<()> {
+    let client = tempfile::tempdir()?;
+    let script = "zed_web-0123456789abcdef.js";
+    std::fs::write(client.path().join("index.html"), "the client")?;
+    std::fs::write(client.path().join(script), "plain")?;
+    std::fs::write(client.path().join(format!("{script}.br")), "as brotli")?;
+    std::fs::write(client.path().join(format!("{script}.gz")), "as gzip")?;
+    let directory = client.path().to_str().context("not UTF-8")?;
+    let server = TestServer::start(&["--dist-dir", directory, "--auth-token", TOKEN]).await?;
+
+    let (status, headers, body) = server.get("/", "Accept-Encoding: br\r\n").await?;
+    assert_eq!((status, body.as_str()), (200, "the client"));
+    assert!(headers.contains("cache-control: no-cache\r\n"), "{headers}");
+    assert!(headers.contains("content-type: text/html"), "{headers}");
+    assert!(
+        headers.contains("cross-origin-embedder-policy: require-corp"),
+        "{headers}"
+    );
+    for (accepted, body, encoding) in [
+        ("gzip, br", "as brotli", Some("br")),
+        ("gzip", "as gzip", Some("gzip")),
+        ("identity", "plain", None),
+    ] {
+        let reply = server
+            .get(
+                &format!("/{script}"),
+                &format!("Accept-Encoding: {accepted}\r\n"),
+            )
+            .await?;
+        assert_eq!((reply.0, reply.2.as_str()), (200, body));
+        let headers = reply.1;
+        assert!(headers.contains("immutable"), "{headers}");
+        assert!(headers.contains("vary: accept-encoding"), "{headers}");
+        assert!(
+            headers.contains("content-type: application/javascript"),
+            "{headers}"
+        );
+        match encoding {
+            Some(encoding) => assert!(
+                headers.contains(&format!("content-encoding: {encoding}\r\n")),
+                "{headers}"
+            ),
+            None => assert!(!headers.contains("content-encoding"), "{headers}"),
+        }
+    }
+
+    for path in ["/does-not-exist.wasm", "/some/route", "/api/unknown"] {
+        let (status, headers, _) = server.get(path, "").await?;
+        assert_eq!(status, 404, "{path}");
+        assert!(!headers.contains("immutable"), "{headers}");
+    }
+    // The session cookie must not end up in a cache.
+    let (_, headers, _) = server.get(&format!("/?token={TOKEN}"), "").await?;
+    assert!(headers.contains("cache-control: no-store"), "{headers}");
+    server.stop().await
+}
+
+#[cfg(feature = "embed-web")]
+#[tokio::test]
+async fn test_client_is_embedded_by_default() -> Result<()> {
+    let is_built = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web/dist/index.html")
+        .is_file();
+    let server = TestServer::start(&[]).await?;
+    let (status, headers, body) = server.get("/", "").await?;
+    if is_built {
+        assert_eq!(status, 200);
+        assert!(headers.contains("content-type: text/html"), "{headers}");
+        assert!(body.contains("zed-on-web"), "{body}");
+    } else {
+        assert_eq!(status, 404);
+    }
+    server.stop().await
+}

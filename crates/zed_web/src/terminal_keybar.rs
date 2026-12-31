@@ -9,6 +9,10 @@ use workspace::{
     ToolbarItemView,
 };
 
+use crate::browser;
+
+const VISIBILITY_KEY: &str = "zed_web_terminal_keybar_visible";
+
 actions!(
     zed_web,
     [
@@ -22,12 +26,21 @@ struct KeybarVisibility(bool);
 impl Global for KeybarVisibility {}
 
 pub fn init(cx: &mut App) {
-    cx.set_global(KeybarVisibility(has_touch_screen()));
+    let is_visible = match browser::read_preference(VISIBILITY_KEY, cx) {
+        Some(value) => value == "1",
+        None => has_touch_screen(),
+    };
+    cx.set_global(KeybarVisibility(is_visible));
     cx.on_action(|_: &ToggleTerminalKeybar, cx| toggle(cx));
 }
 
 fn toggle(cx: &mut App) {
-    cx.update_global(|visibility: &mut KeybarVisibility, _| visibility.0 = !visibility.0);
+    let is_visible = cx.update_global(|visibility: &mut KeybarVisibility, _| {
+        visibility.0 = !visibility.0;
+        visibility.0
+    });
+    let value = if is_visible { "1" } else { "0" };
+    browser::write_preference(VISIBILITY_KEY, value.to_string(), cx);
 }
 
 fn has_touch_screen() -> bool {

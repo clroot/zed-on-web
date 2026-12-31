@@ -18,21 +18,35 @@ name = "mock_acp_agent"
 path = "tests/support/mock_acp_agent.rs"
 test = false
 
+# Run by `scripts/build-release.sh`.
+[[bin]]
+name = "precompress_web_assets"
+path = "src/precompress_web_assets.rs"
+required-features = ["precompress"]
+
+[features]
+# Makes the output of `trunk build` part of the binary.
+embed-web = ["dep:rust-embed"]
+precompress = ["dep:brotli", "dep:flate2"]
+
 [dependencies]
 alacritty_terminal.workspace = true
 anyhow.workspace = true
 axum = { version = "0.6", features = ["ws"] }
+brotli = { version = "9.1", optional = true }
 clap.workspace = true
 env_logger.workspace = true
+flate2 = { version = "1.1", optional = true }
 futures.workspace = true
 libc.workspace = true
 log.workspace = true
+rust-embed = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
-tower-http = { workspace = true, features = ["fs", "set-header"] }
+tower-http = { workspace = true, features = ["set-header"] }
 uuid = { workspace = true, features = ["v4"] }
 web_transport.workspace = true
 which.workspace = true

@@ -9,8 +9,22 @@
     <meta name="theme-color" content="#282c33" />
     <title>zed-on-web</title>
     <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
     <link data-trunk rel="copy-file" href="manifest.webmanifest" />
-    <link data-trunk rel="rust" href="../crates/zed_web/Cargo.toml" data-bin="zed_web" data-cargo-profile-dev="web-dev" />
+    <link data-trunk rel="copy-file" href="sw.js" />
+    <link data-trunk rel="copy-dir" href="icons" />
+    <!-- Stripping the module's symbols also removes the list of features that it uses, so wasm-opt has to be told. -->
+    <link
+      data-trunk
+      rel="rust"
+      href="../crates/zed_web/Cargo.toml"
+      data-bin="zed_web"
+      data-cargo-profile-dev="web-dev"
+      data-cargo-profile-release="web-release"
+      data-wasm-opt="z"
+      data-wasm-opt-params="--enable-bulk-memory --enable-multivalue --enable-mutable-globals --enable-nontrapping-float-to-int --enable-reference-types --enable-sign-ext --enable-simd"
+    />
     <style>
       html,
       body {
@@ -32,7 +46,8 @@
         display: grid;
         place-content: center;
         margin: 0;
-        padding: 1rem;
+        padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+          max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
         text-align: center;
         pointer-events: none;
       }
@@ -50,6 +65,34 @@
       };
       addEventListener("unhandledrejection", (event) => showStartupError(event.reason));
       addEventListener("error", (event) => showStartupError(event.error ?? event.message));
+
+      // Only available over HTTPS and on localhost.
+      navigator.serviceWorker
+        ?.register("sw.js", { updateViaCache: "none" })
+        .catch((error) => console.warn("Could not register the service worker:", error));
+
+      let isScreenKeptOn = false;
+      let wakeLock = null;
+      const updateWakeLock = async () => {
+        try {
+          if (!isScreenKeptOn) {
+            await wakeLock?.release();
+            wakeLock = null;
+          } else if (document.visibilityState === "visible" && (!wakeLock || wakeLock.released)) {
+            wakeLock = (await navigator.wakeLock?.request("screen")) ?? null;
+          }
+        } catch (error) {
+          // The system refuses this, for example while the battery is low.
+          console.warn("Could not change whether the screen turns off:", error);
+        }
+      };
+      // Browsers release the lock when the page is hidden.
+      document.addEventListener("visibilitychange", updateWakeLock);
+      // Called by `zed_web`.
+      window.setKeepScreenOn = (isEnabled) => {
+        isScreenKeptOn = isEnabled;
+        updateWakeLock();
+      };
     </script>
   </body>
 </html>

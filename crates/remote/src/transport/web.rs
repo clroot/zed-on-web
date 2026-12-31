@@ -32,6 +32,17 @@ use web_transport::{
 const MINIMUM_RETRY_DELAY: Duration = Duration::from_secs(1);
 const MAXIMUM_RETRY_DELAY: Duration = Duration::from_secs(10);
 
+/// Interrupts the connections that are waiting to be retried.
+static RETRY_SENDERS: Mutex<Vec<oneshot::Sender<()>>> = Mutex::new(Vec::new());
+
+/// Makes lost connections try again right away, instead of waiting for a pending attempt or delay.
+pub fn retry_web_connections() {
+    for sender in RETRY_SENDERS.lock().drain(..) {
+        // Fails for connections that were established or dropped in the meantime.
+        sender.send(()).ok();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct WebConnectionOptions {
     /// The WebSocket endpoint, without a query.
@@ -89,13 +100,32 @@ impl WebRemoteConnection {
         delegate.set_status(Some("Connecting to the server"), cx);
         let mut retry_delay = MINIMUM_RETRY_DELAY;
         let channel = loop {
-            match WebSocketChannel::connect(url.clone()).await {
+            let (retry_sender, mut retry_requested) = oneshot::channel();
+            let mut retry_sender = Some(retry_sender);
+            // The first connection starts a session, which must not happen twice.
+            if is_resuming {
+                let mut retry_senders = RETRY_SENDERS.lock();
+                retry_senders.retain(|sender| !sender.is_canceled());
+                retry_senders.extend(retry_sender.take());
+            }
+            let result = select_biased! {
+                result = WebSocketChannel::connect(url.clone()).fuse() => result,
+                _ = retry_requested => {
+                    retry_delay = MINIMUM_RETRY_DELAY;
+                    continue;
+                }
+            };
+            match result {
                 Ok(channel) => break channel,
                 Err(error) if is_resuming => {
                     log::info!("retrying in {retry_delay:?}: {error:#}");
                     delegate.set_status(Some(&format!("{error:#}")), cx);
-                    web_transport::wait(retry_delay).await;
-                    retry_delay = (retry_delay * 2).min(MAXIMUM_RETRY_DELAY);
+                    select_biased! {
+                        _ = retry_requested => retry_delay = MINIMUM_RETRY_DELAY,
+                        _ = web_transport::wait(retry_delay).fuse() => {
+                            retry_delay = (retry_delay * 2).min(MAXIMUM_RETRY_DELAY);
+                        }
+                    }
                 }
                 Err(error) => return Err(error),
             }

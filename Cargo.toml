@@ -950,6 +950,16 @@ inherits = "dev"
 opt-level = 1
 debug = false
 
+# Browsers download `zed_web`, so its size matters more than its speed.
+[profile.web-release]
+inherits = "release"
+opt-level = "z"
+debug = false
+strip = "symbols"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
 [profile.dev.package]
 # proc-macros start
 gpui-macros = { opt-level = 3 }

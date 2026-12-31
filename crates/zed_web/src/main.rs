@@ -3,6 +3,8 @@
 #[cfg(target_family = "wasm")]
 mod application_state;
 #[cfg(target_family = "wasm")]
+mod browser;
+#[cfg(target_family = "wasm")]
 mod components;
 #[cfg(target_family = "wasm")]
 mod configuration;
@@ -51,6 +53,7 @@ pub fn start() {
     Application::with_platform(Rc::new(platform))
         .with_assets(Assets)
         .run(|cx: &mut App| {
+            browser::init(cx);
             cx.spawn(async move |cx| match open_window(cx).await {
                 Ok(()) => {
                     if let Some(status) = status_element() {

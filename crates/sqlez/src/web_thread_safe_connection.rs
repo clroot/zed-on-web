@@ -10,7 +10,7 @@ use crate::connection::Connection;
 
 /// Runs SQL against a database that is always empty.
 ///
-/// Key-value pairs, which don't need SQL, are kept in memory until the page is closed.
+/// Key-value pairs, which don't need SQL, can be kept in memory until the page is closed.
 #[derive(Clone, Default)]
 pub struct ThreadSafeConnection {
     connection: Arc<Connection>,

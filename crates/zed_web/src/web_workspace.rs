@@ -34,7 +34,7 @@ use crate::{
     configuration::Configuration,
     open_files::OpenFiles,
     remote_project,
-    status_items::{BranchStatus, ConnectionStatus, RestrictedModeStatus},
+    status_items::{BranchStatus, ConnectionBanner, ConnectionStatus, RestrictedModeStatus},
     terminal_keybar::{TerminalKeybar, TerminalKeybarButton},
     validation_view::ValidationView,
 };
@@ -136,6 +136,8 @@ fn initialize_status_bar(
     let merge_conflict_indicator = cx.new(|cx| MergeConflictIndicator::new(workspace, cx));
     let restricted_mode_status = cx.new(|cx| RestrictedModeStatus::new(workspace, cx));
     let connection_status = cx.new(|cx| ConnectionStatus::new(workspace, cx));
+    let connection_banner = cx.new(|cx| ConnectionBanner::new(connection_status.clone(), cx));
+    workspace.set_titlebar_item(connection_banner.into(), window, cx);
     let active_buffer_language =
         cx.new(|_| language_selector::ActiveBufferLanguage::new(workspace));
     let cursor_position = cx.new(|_| go_to_line::cursor_position::CursorPosition::new(workspace));
@@ -227,6 +229,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<R
             add_panel_when_ready(agent_panel, workspace.clone(), cx.clone()),
         );
         workspace.update_in(cx, |workspace, window, cx| {
+            open_project_panel_once_loaded(workspace, window, cx);
             if select_external_agent(workspace, window, cx) {
                 return;
             }
@@ -250,6 +253,47 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<R
             .log_err();
         Ok(())
     })
+}
+
+/// When it is added, the project panel only opens if the server has already sent the root directory.
+fn open_project_panel_once_loaded(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if open_project_panel_if_loaded(workspace, window, cx) {
+        return;
+    }
+    let mut is_done = false;
+    let project = workspace.project().clone();
+    cx.subscribe_in(&project, window, move |workspace, _, event, window, cx| {
+        if !is_done && matches!(event, project::Event::WorktreeUpdatedEntries(..)) {
+            is_done = open_project_panel_if_loaded(workspace, window, cx);
+        }
+    })
+    .detach();
+}
+
+/// Returns whether the root directory has been loaded.
+fn open_project_panel_if_loaded(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> bool {
+    let is_loaded = workspace
+        .project()
+        .read(cx)
+        .visible_worktrees(cx)
+        .any(|worktree| worktree.read(cx).root_entry().is_some());
+    // The user may have opened another panel in the meantime.
+    if is_loaded
+        && !workspace.left_dock().read(cx).is_open()
+        && let Some(project_panel) = workspace.panel::<ProjectPanel>(cx)
+        && project_panel.read(cx).starts_open(window, cx)
+    {
+        workspace.open_panel::<ProjectPanel>(window, cx);
+    }
+    is_loaded
 }
 
 /// Starts new threads with an agent from the server, because Zed's own agent has no language models

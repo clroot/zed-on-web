@@ -31,6 +31,21 @@ impl ConnectionStatus {
         }
     }
 
+    /// Describes what is wrong with the connection.
+    fn problem(&self, cx: &App) -> Option<&'static str> {
+        if self.is_reopening {
+            return Some("Opening the project again…");
+        }
+        match self.project.read(cx).remote_connection_state(cx)? {
+            ConnectionState::Connecting | ConnectionState::Connected => None,
+            ConnectionState::HeartbeatMissed => Some("The server is not responding"),
+            ConnectionState::Reconnecting => Some("The connection was lost. Reconnecting…"),
+            ConnectionState::Disconnected => {
+                Some("The session ended. Reconnecting keeps unsaved changes")
+            }
+        }
+    }
+
     fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.project.read(cx).remote_connection_state(cx) {
             Some(ConnectionState::Disconnected) => self.reopen(window, cx),
@@ -41,7 +56,10 @@ impl ConnectionStatus {
                     reconnection.detach_and_log_err(cx);
                 }
             }
-            Some(ConnectionState::Connecting | ConnectionState::Reconnecting) | None => {}
+            Some(ConnectionState::Connecting | ConnectionState::Reconnecting) => {
+                remote::retry_web_connections()
+            }
+            None => {}
         }
     }
 
@@ -106,6 +124,59 @@ impl Render for ConnectionStatus {
             .color(color)
             .tooltip(Tooltip::text(tooltip))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reconnect(window, cx)))
+            .into_any_element()
+    }
+}
+
+/// Tells that the connection to the server is gone, which the status bar alone doesn't make obvious.
+pub struct ConnectionBanner {
+    connection_status: Entity<ConnectionStatus>,
+    _subscription: Subscription,
+}
+
+impl ConnectionBanner {
+    pub fn new(connection_status: Entity<ConnectionStatus>, cx: &mut Context<Self>) -> Self {
+        Self {
+            _subscription: cx.observe(&connection_status, |_, _, cx| cx.notify()),
+            connection_status,
+        }
+    }
+}
+
+impl Render for ConnectionBanner {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let connection_status = self.connection_status.read(cx);
+        let Some(problem) = connection_status.problem(cx) else {
+            return Empty.into_any_element();
+        };
+        let is_reopening = connection_status.is_reopening;
+        h_flex()
+            .id("connection-banner")
+            .w_full()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .justify_center()
+            .bg(cx.theme().status().warning_background)
+            .border_b_1()
+            .border_color(cx.theme().status().warning_border)
+            .child(
+                Icon::new(IconName::Warning)
+                    .size(IconSize::Small)
+                    .color(Color::Warning),
+            )
+            .child(Label::new(problem).size(LabelSize::Small))
+            .child(
+                Button::new("reconnect", "Reconnect")
+                    .style(ButtonStyle::Filled)
+                    .size(ButtonSize::Medium)
+                    .disabled(is_reopening)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.connection_status.update(cx, |connection_status, cx| {
+                            connection_status.reconnect(window, cx)
+                        })
+                    })),
+            )
             .into_any_element()
     }
 }

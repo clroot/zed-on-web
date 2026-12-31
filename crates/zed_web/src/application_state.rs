@@ -18,11 +18,18 @@ use session::{AppSession, Session};
 use settings::{KeymapFile, Settings as _, SettingsStore};
 use util::ResultExt as _;
 use vim_mode_setting::{HelixModeSetting, VimModeSetting};
-use workspace::{AppState, WorkspaceStore};
+use workspace::{AppState, WorkspaceDb, WorkspaceStore};
 
-use crate::{terminal_keybar, web_workspace};
+use crate::{browser, terminal_keybar, web_workspace};
 
-/// The initial contents of the settings file, which is lost when the page is closed.
+/// Holds the settings file once it differs from `SETTINGS`, because `WebFs` only exists as long as
+/// the page.
+const SETTINGS_KEY: &str = "zed_web_settings";
+
+/// Where `agent_ui` keeps unsent prompts.
+const DRAFT_PROMPTS_NAMESPACE: &str = "agent_draft_prompts";
+
+/// The initial contents of the settings file.
 const SETTINGS: &str = r#"{
   "telemetry": { "diagnostics": false, "metrics": false },
   "auto_update": false,
@@ -100,14 +107,24 @@ pub async fn initialize(cx: &mut AsyncApp) -> Result<Arc<AppState>> {
         KeyValueStore::from_app_db(&database),
     )
     .await;
+    let key_value_store = KeyValueStore::from_app_db(&database);
+    // The threads that they belong to are gone with the page that created them.
+    key_value_store
+        .scoped(DRAFT_PROMPTS_NAMESPACE)
+        .delete_all()
+        .await
+        .log_err();
+    let settings = key_value_store
+        .read_kvp(SETTINGS_KEY)?
+        .unwrap_or_else(|| SETTINGS.to_string());
     let file_system: Arc<dyn Fs> = WebFs::new();
     file_system.create_dir(paths::config_dir()).await?;
     file_system
-        .atomic_write(paths::settings_file().clone(), SETTINGS.to_string())
+        .atomic_write(paths::settings_file().clone(), settings.clone())
         .await?;
     cx.update(|cx| {
         cx.set_global(database);
-        let app_state = initialize_globals(session, file_system.clone(), cx)?;
+        let app_state = initialize_globals(session, &settings, file_system.clone(), cx)?;
         watch_settings_file(file_system, cx);
         bind_keys(cx)?;
         let mut keymap_settings = KeymapSettings::read(cx);
@@ -125,14 +142,27 @@ pub async fn initialize(cx: &mut AsyncApp) -> Result<Arc<AppState>> {
 
 fn initialize_globals(
     session: Session,
+    settings: &str,
     file_system: Arc<dyn Fs>,
     cx: &mut App,
 ) -> Result<Arc<AppState>> {
-    project::trusted_worktrees::init(Default::default(), cx);
+    let trusted_worktrees = WorkspaceDb::global(cx)
+        .fetch_trusted_worktrees()
+        .log_err()
+        .unwrap_or_default();
+    project::trusted_worktrees::init(trusted_worktrees, cx);
+    browser::restore_preferences(cx);
     release_channel::init(AppVersion::load(env!("CARGO_PKG_VERSION"), None, None), cx);
     settings::init(cx);
     SettingsStore::update_global(cx, |store, cx| {
-        store.set_user_settings(SETTINGS, cx).result()
+        // Settings that an earlier visit left behind must not keep the app from starting.
+        store
+            .set_user_settings(settings, cx)
+            .result()
+            .or_else(|error| {
+                log::error!("could not apply the saved settings: {error:#}");
+                store.set_user_settings(SETTINGS, cx).result()
+            })
     })
     .context("could not apply the settings")?;
 
@@ -281,7 +311,7 @@ fn register_languages(languages: &LanguageRegistry) {
     }
 }
 
-/// Applies changes to the settings file, which actions such as toggling Vim mode make.
+/// Applies and saves changes to the settings file, which actions such as toggling Vim mode make.
 fn watch_settings_file(file_system: Arc<dyn Fs>, cx: &mut App) {
     let (mut contents, watcher) = settings::watch_config_file(
         cx.background_executor(),
@@ -297,6 +327,13 @@ fn watch_settings_file(file_system: Arc<dyn Fs>, cx: &mut App) {
                 })
                 .context("could not apply the settings")
                 .log_err();
+                if browser::read_preference(SETTINGS_KEY, cx)
+                    .as_deref()
+                    .unwrap_or(SETTINGS)
+                    != contents
+                {
+                    browser::write_preference(SETTINGS_KEY, contents, cx);
+                }
                 cx.refresh_windows();
             });
         }
@@ -349,6 +386,7 @@ fn bind_keys(cx: &mut App) -> Result<()> {
             cx.bind_keys(KeymapFile::load_asset_allow_partial_failure(keymap, cx)?);
         }
     }
+    browser::bind_fallback_keys(cx);
     crate::text_input::bind_keys(cx);
     crate::validation_view::bind_keys(cx);
     Ok(())

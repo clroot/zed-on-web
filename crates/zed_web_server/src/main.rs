@@ -5,6 +5,7 @@ mod pty_bridge;
 mod pty_manager;
 mod remote_server;
 mod rpc_bridge;
+mod web_assets;
 
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -27,10 +28,7 @@ use axum::{
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
-use tower_http::{
-    services::{ServeDir, ServeFile},
-    set_header::SetResponseHeaderLayer,
-};
+use tower_http::set_header::SetResponseHeaderLayer;
 
 use agent_detection::DetectedAgent;
 use authentication::Authentication;
@@ -38,6 +36,7 @@ use process_bridge::ProcessBridge;
 use pty_manager::PtyManager;
 use remote_server::{RemoteServer, SessionRequest};
 use rpc_bridge::RpcBridge;
+use web_assets::WebAssets;
 
 /// Large enough for replacing the contents of any file that is practical to edit.
 const MAXIMUM_RPC_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
@@ -53,9 +52,10 @@ struct Arguments {
     /// Port to listen on.
     #[arg(long, default_value_t = 7788)]
     port: u16,
-    /// Directory containing the output of `trunk build`.
-    #[arg(long, default_value = "web/dist")]
-    dist_dir: PathBuf,
+    /// Directory containing the output of `trunk build`. By default, the client that is part of
+    /// this binary is used, or `web/dist` if it was built without the `embed-web` feature.
+    #[arg(long)]
+    dist_dir: Option<PathBuf>,
     /// Directory to open in the browser, through Zed's `remote-server`.
     #[arg(long)]
     workspace: Option<PathBuf>,
@@ -106,12 +106,8 @@ async fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let arguments = Arguments::parse();
 
-    if !arguments.dist_dir.join("index.html").is_file() {
-        log::warn!(
-            "{} has no index.html; run `trunk build` in `web/` first",
-            arguments.dist_dir.display()
-        );
-    }
+    let web_assets = WebAssets::new(arguments.dist_dir);
+    web_assets.warn_if_missing().await;
 
     let authentication = Arc::new(Authentication::new(arguments.auth_token)?);
     if arguments.workspace.is_some() && !authentication.is_required() {
@@ -163,8 +159,7 @@ async fn main() -> Result<()> {
         process_bridge: process_bridge.clone(),
     };
 
-    let server =
-        server.serve(router(&arguments.dist_dir, authentication, state).into_make_service());
+    let server = server.serve(router(web_assets, authentication, state).into_make_service());
     let address = server.local_addr();
     log::info!("listening on http://{address}");
     let proxy_address = if address.ip().is_unspecified() {
@@ -213,9 +208,7 @@ fn resolve_workspace(path: &Path) -> Result<String> {
         .map_err(|path| anyhow::anyhow!("the workspace path {path:?} is not valid UTF-8"))
 }
 
-fn router(dist_dir: &Path, authentication: Arc<Authentication>, state: AppState) -> Router {
-    let static_files =
-        ServeDir::new(dist_dir).fallback(ServeFile::new(dist_dir.join("index.html")));
+fn router(web_assets: WebAssets, authentication: Arc<Authentication>, state: AppState) -> Router {
     let websockets = Router::new()
         .route("/ws/rpc", get(upgrade_rpc_websocket))
         .route("/ws/pty", get(upgrade_pty_websocket))
@@ -239,7 +232,7 @@ fn router(dist_dir: &Path, authentication: Arc<Authentication>, state: AppState)
         .route("/api/auth", get(authentication::sign_in_from_api))
         .with_state(authentication.clone())
         .merge(protected_routes)
-        .fallback_service(static_files)
+        .fallback_service(get(web_assets::serve).with_state(Arc::new(web_assets)))
         .layer(from_fn_with_state(
             authentication,
             authentication::sign_in_from_root,
@@ -252,8 +245,7 @@ fn router(dist_dir: &Path, authentication: Arc<Authentication>, state: AppState)
             HeaderName::from_static("cross-origin-embedder-policy"),
             HeaderValue::from_static("require-corp"),
         ))
-        // Otherwise, browsers may reuse an `index.html` that refers to files of an earlier build.
-        .layer(SetResponseHeaderLayer::overriding(
+        .layer(SetResponseHeaderLayer::if_not_present(
             CACHE_CONTROL,
             HeaderValue::from_static("no-cache"),
         ))
