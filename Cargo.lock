@@ -21234,6 +21234,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "web_transport"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clock",
+ "futures 0.3.34",
+ "js-sys",
+ "log",
+ "proto",
+ "rand 0.9.4",
+ "text",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "webpki-root-certs"
 version = "1.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -23591,14 +23608,21 @@ dependencies = [
 name = "zed_web"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "futures 0.3.34",
  "gpui",
  "gpui_platform",
  "gpui_platform_web",
  "js-sys",
  "log",
+ "proto",
+ "serde",
+ "serde_json",
  "unicode-segmentation",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
+ "web_transport",
 ]
 
 [[package]]
@@ -23606,12 +23630,20 @@ name = "zed_web_server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-tungstenite",
  "axum",
  "clap",
  "env_logger 0.11.8",
+ "futures 0.3.34",
  "log",
+ "proto",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "tokio",
  "tower-http 0.4.4",
+ "web_transport",
 ]
 
 [[package]]

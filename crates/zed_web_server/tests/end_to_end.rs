@@ -1,0 +1,574 @@
+//! Drives the real `remote-server` through `zed_web_server`, the way a browser does. Build it with
+//! `cargo build -p remote_server --features gpui_platform/runtime_shaders` first.
+
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+
+use anyhow::{Context as _, Result, bail, ensure};
+use async_tungstenite::{
+    tokio::connect_async,
+    tungstenite::{
+        self, Message,
+        client::IntoClientRequest as _,
+        http::{HeaderValue, StatusCode},
+    },
+};
+use futures::{FutureExt as _, StreamExt as _, channel::mpsc, select_biased};
+use proto::{REMOTE_SERVER_PROJECT_ID, envelope::Payload};
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+    net::TcpStream,
+    process::{Child, Command},
+    task::{JoinHandle, LocalSet},
+};
+use web_transport::{Attachment, CLOSE_CODE_REPLACED, IncomingMessage, RemoteBuffer, RpcSession};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+const TOKEN: &str = "test-token";
+const FILE_NAME: &str = "hello.txt";
+const FILE_CONTENT: &str = "안녕하세요, Zed!\nhello from disk\n";
+
+async fn with_timeout<T>(description: &str, future: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(TIMEOUT, future)
+        .await
+        .with_context(|| format!("timed out: {description}"))?
+        .with_context(|| description.to_string())
+}
+
+struct TestServer {
+    child: Child,
+    host: String,
+    runtime_dir: PathBuf,
+    workspace: TempDir,
+    _home: TempDir,
+}
+
+impl TestServer {
+    async fn start(extra_arguments: &[&str]) -> Result<Self> {
+        let workspace = tempfile::tempdir()?;
+        std::fs::write(workspace.path().join(FILE_NAME), FILE_CONTENT)?;
+        std::fs::create_dir(workspace.path().join("source"))?;
+        std::fs::write(workspace.path().join("source/main.rs"), "fn main() {}\n")?;
+
+        // Keeps the server away from the user's own settings.
+        let home = tempfile::tempdir()?;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_zed_web_server"))
+            .args(["--port", "0", "--workspace"])
+            .arg(workspace.path())
+            .args(extra_arguments)
+            .env("HOME", home.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .env("RUST_LOG", "info")
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+
+        let stderr = child.stderr.take().context("stderr is piped")?;
+        let mut lines = BufReader::new(stderr).lines();
+        let mut runtime_dir = None;
+        let mut output = String::new();
+        let host = with_timeout("starting zed_web_server", async {
+            loop {
+                let Some(line) = lines.next_line().await? else {
+                    bail!("zed_web_server exited:\n{output}");
+                };
+                if line.contains("started ")
+                    && let Some((_, path)) = line.rsplit_once(" in ")
+                {
+                    runtime_dir = Some(PathBuf::from(path));
+                }
+                if let Some((_, host)) = line.split_once("listening on http://") {
+                    return Ok(host.to_string());
+                }
+                output.push_str(&line);
+                output.push('\n');
+            }
+        })
+        .await?;
+        // Keeps the pipe from filling up or breaking.
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = lines.next_line().await {
+                eprintln!("{line}");
+            }
+        });
+        Ok(Self {
+            child,
+            host,
+            runtime_dir: runtime_dir.context("the runtime directory was not logged")?,
+            workspace,
+            _home: home,
+        })
+    }
+
+    fn workspace_path(&self) -> Result<String> {
+        Ok(self
+            .workspace
+            .path()
+            .canonicalize()?
+            .to_string_lossy()
+            .into_owned())
+    }
+
+    async fn stop(mut self) -> Result<()> {
+        let process_id = self.child.id().context("zed_web_server is not running")?;
+        send_signal("TERM", &process_id.to_string()).await?;
+        let status = with_timeout("stopping zed_web_server", async {
+            Ok(self.child.wait().await?)
+        })
+        .await?;
+        ensure!(status.success(), "zed_web_server exited with {status}");
+        ensure!(
+            !self.runtime_dir.exists(),
+            "the runtime directory was not removed"
+        );
+        Ok(())
+    }
+
+    /// Returns the status code, the headers in lowercase, and the body.
+    async fn get(&self, path: &str, headers: &str) -> Result<(u16, String, String)> {
+        with_timeout(path, async {
+            let mut stream = TcpStream::connect(&self.host).await?;
+            let host = &self.host;
+            stream
+                .write_all(
+                    format!(
+                        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{headers}\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await?;
+            let mut response = String::new();
+            stream.read_to_string(&mut response).await?;
+            let (head, body) = response.split_once("\r\n\r\n").context("no body")?;
+            let status = head.split(' ').nth(1).context("no status")?.parse()?;
+            Ok((status, head.to_lowercase(), body.to_string()))
+        })
+        .await
+    }
+
+    async fn websocket_status(&self, path: &str, headers: &[(&'static str, &str)]) -> Result<u16> {
+        match self.open_websocket(path, headers).await {
+            Ok(_) => Ok(StatusCode::SWITCHING_PROTOCOLS.as_u16()),
+            Err(error) => match error.downcast::<tungstenite::Error>()? {
+                tungstenite::Error::Http(response) => Ok(response.status().as_u16()),
+                error => Err(error.into()),
+            },
+        }
+    }
+
+    async fn open_websocket(
+        &self,
+        path: &str,
+        headers: &[(&'static str, &str)],
+    ) -> Result<async_tungstenite::WebSocketStream<async_tungstenite::tokio::TokioAdapter<TcpStream>>>
+    {
+        let mut request = format!("ws://{}{path}", self.host).into_client_request()?;
+        for (name, value) in headers {
+            request
+                .headers_mut()
+                .insert(*name, HeaderValue::from_str(value)?);
+        }
+        let stream = TcpStream::connect(&self.host).await?;
+        let (socket, _) = async_tungstenite::tokio::client_async(request, stream).await?;
+        Ok(socket)
+    }
+
+    /// Attaches the session through a new WebSocket. The task ends with the close code.
+    async fn attach(
+        &self,
+        session: &RpcSession,
+        headers: &[(&'static str, &str)],
+    ) -> Result<(Attachment, JoinHandle<Result<Option<u16>>>)> {
+        let mut socket = self.open_websocket("/ws/rpc", headers).await?;
+        let (outgoing_sender, mut outgoing) = mpsc::unbounded();
+        let attachment = session.attach(outgoing_sender);
+        let connection = tokio::task::spawn_local({
+            let session = session.clone();
+            async move {
+                loop {
+                    select_biased! {
+                        message = socket.next().fuse() => match message.transpose()? {
+                            Some(Message::Binary(bytes)) => session.handle_message(&bytes)?,
+                            Some(Message::Close(frame)) => {
+                                return Ok(frame.map(|frame| frame.code.into()));
+                            }
+                            Some(_) => {}
+                            None => return Ok(None),
+                        },
+                        message = outgoing.next() => match message {
+                            Some(message) => {
+                                socket.send(Message::Binary(message.into())).await?;
+                            }
+                            None => {
+                                socket.close(None).await?;
+                                return Ok(None);
+                            }
+                        },
+                    }
+                }
+            }
+        });
+        let attachment = with_timeout("attaching", attachment).await?;
+        Ok((attachment, connection))
+    }
+}
+
+async fn send_signal(signal: &str, process_id: &str) -> Result<()> {
+    let status = Command::new("kill")
+        .args([&format!("-{signal}"), process_id])
+        .status()
+        .await?;
+    ensure!(status.success(), "could not signal process {process_id}");
+    Ok(())
+}
+
+async fn add_worktree(session: &RpcSession, path: String) -> Result<u64> {
+    let response = with_timeout(
+        "adding the worktree",
+        session.request(proto::AddWorktree {
+            path,
+            project_id: REMOTE_SERVER_PROJECT_ID,
+            visible: true,
+        }),
+    )
+    .await?;
+    Ok(response.worktree_id)
+}
+
+async fn wait_for_entry(
+    messages: &mut mpsc::UnboundedReceiver<IncomingMessage>,
+    worktree_id: u64,
+    path: &str,
+) -> Result<()> {
+    with_timeout(&format!("waiting for the entry {path}"), async {
+        while let Some(message) = messages.next().await {
+            if let Payload::UpdateWorktree(update) = message.payload
+                && update.worktree_id == worktree_id
+                && update
+                    .updated_entries
+                    .iter()
+                    .any(|entry| entry.path == path && !entry.is_dir)
+            {
+                return Ok(());
+            }
+        }
+        bail!("the session ended")
+    })
+    .await
+}
+
+async fn open_buffer(
+    session: &RpcSession,
+    messages: &mut mpsc::UnboundedReceiver<IncomingMessage>,
+    worktree_id: u64,
+    path: &str,
+) -> Result<RemoteBuffer> {
+    let request = session.request(proto::OpenBufferByPath {
+        project_id: REMOTE_SERVER_PROJECT_ID,
+        worktree_id,
+        path: path.into(),
+    });
+    let buffer_id = with_timeout("opening the buffer", request).await?.buffer_id;
+    with_timeout("receiving the buffer", async {
+        use proto::create_buffer_for_peer::Variant;
+        let mut buffer = None;
+        while let Some(message) = messages.next().await {
+            let Payload::CreateBufferForPeer(message) = message.payload else {
+                continue;
+            };
+            match message.variant {
+                Some(Variant::State(state)) if state.id == buffer_id => {
+                    buffer = Some(RemoteBuffer::new(state)?);
+                }
+                Some(Variant::Chunk(chunk)) if chunk.buffer_id == buffer_id => {
+                    let buffer = buffer.as_mut().context("chunk before state")?;
+                    buffer.apply_operations(chunk.operations)?;
+                    if chunk.is_last {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        buffer.context("the session ended")
+    })
+    .await
+}
+
+async fn save_buffer(session: &RpcSession, buffer: &mut RemoteBuffer) -> Result<()> {
+    let operations = buffer.pending_operations().to_vec();
+    let operation_count = operations.len();
+    let update = session.request(proto::UpdateBuffer {
+        project_id: REMOTE_SERVER_PROJECT_ID,
+        buffer_id: buffer.id(),
+        operations,
+    });
+    with_timeout("updating the buffer", update).await?;
+    buffer.acknowledge_operations(operation_count);
+
+    let save = session.request(proto::SaveBuffer {
+        project_id: REMOTE_SERVER_PROJECT_ID,
+        buffer_id: buffer.id(),
+        version: buffer.version(),
+        new_path: None,
+    });
+    let saved = with_timeout("saving the buffer", save).await?;
+    buffer.did_save(&saved.version, saved.mtime);
+    ensure!(!buffer.is_dirty(), "the buffer is still dirty after saving");
+    Ok(())
+}
+
+fn read_file(server: &TestServer, path: impl AsRef<Path>) -> Result<String> {
+    Ok(std::fs::read_to_string(server.workspace.path().join(path))?)
+}
+
+#[tokio::test]
+async fn test_edits_reach_disk_and_session_survives_reconnecting() -> Result<()> {
+    LocalSet::new()
+        .run_until(async {
+            let server = TestServer::start(&["--auth-token", TOKEN]).await?;
+            let authorization = format!("Bearer {TOKEN}");
+            let headers = [("authorization", authorization.as_str())];
+
+            let session = RpcSession::new(1000);
+            let mut messages = session.subscribe();
+            let (attachment, connection) = server.attach(&session, &headers).await?;
+            assert_eq!(attachment, Attachment::New);
+
+            let worktree_id = add_worktree(&session, server.workspace_path()?).await?;
+            wait_for_entry(&mut messages, worktree_id, FILE_NAME).await?;
+            let mut buffer = open_buffer(&session, &mut messages, worktree_id, FILE_NAME).await?;
+            assert_eq!(buffer.text(), FILE_CONTENT);
+
+            let greeting_end = "안녕하세요".len();
+            buffer.edit(greeting_end..greeting_end, " 여러분")?;
+            buffer.edit(0..0, "# ")?;
+            buffer.edit(0..1, "##")?;
+            save_buffer(&session, &mut buffer).await?;
+            let first_save = "## 안녕하세요 여러분, Zed!\nhello from disk\n";
+            assert_eq!(read_file(&server, FILE_NAME)?, first_save);
+
+            let missing = session.request(proto::OpenBufferByPath {
+                project_id: REMOTE_SERVER_PROJECT_ID,
+                worktree_id,
+                path: "../outside.txt".into(),
+            });
+            assert!(
+                with_timeout("opening an invalid path", missing)
+                    .await
+                    .is_err()
+            );
+
+            // The page loses its connection. A file that appears meanwhile must still show up.
+            session.detach();
+            with_timeout("closing the socket", async { connection.await? }).await?;
+            std::fs::write(server.workspace.path().join("while-away.txt"), "")?;
+
+            let (attachment, connection) = server.attach(&session, &headers).await?;
+            assert_eq!(attachment, Attachment::Resumed);
+            wait_for_entry(&mut messages, worktree_id, "while-away.txt").await?;
+
+            // The buffer opened through the first connection is still usable.
+            let text_len = buffer.text().len();
+            buffer.edit(text_len..text_len, "다시 연결됨\n")?;
+            save_buffer(&session, &mut buffer).await?;
+            assert_eq!(
+                read_file(&server, FILE_NAME)?,
+                format!("{first_save}다시 연결됨\n")
+            );
+
+            // Changes that other programs make to the file reach the buffer.
+            let changed_text = "changed by another program\n";
+            std::fs::write(server.workspace.path().join(FILE_NAME), changed_text)?;
+            with_timeout("waiting for the changed file", async {
+                while buffer.text() != changed_text {
+                    let message = messages.next().await.context("the session ended")?;
+                    match message.payload {
+                        Payload::UpdateBuffer(update) if update.buffer_id == buffer.id() => {
+                            buffer.apply_operations(update.operations)?;
+                        }
+                        Payload::BufferReloaded(reloaded) => {
+                            buffer.did_save(&reloaded.version, reloaded.mtime);
+                        }
+                        Payload::UpdateBufferFile(update) if update.buffer_id == buffer.id() => {
+                            buffer.did_update_file(&update.file.context("no file")?);
+                            if buffer.has_changed_on_disk() {
+                                session
+                                    .request(proto::ReloadBuffers {
+                                        project_id: REMOTE_SERVER_PROJECT_ID,
+                                        buffer_ids: vec![buffer.id()],
+                                    })
+                                    .await?;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+
+            // Another page takes over while the first one is still connected.
+            let other_session = RpcSession::new(2000);
+            let mut other_messages = other_session.subscribe();
+            let (attachment, _other_connection) = server.attach(&other_session, &headers).await?;
+            assert_eq!(attachment, Attachment::New);
+            let close_code = with_timeout("being replaced", async { connection.await? }).await?;
+            assert_eq!(close_code, Some(CLOSE_CODE_REPLACED));
+
+            let other_worktree_id = add_worktree(&other_session, server.workspace_path()?).await?;
+            assert_ne!(other_worktree_id, worktree_id);
+            let other_buffer = open_buffer(
+                &other_session,
+                &mut other_messages,
+                other_worktree_id,
+                FILE_NAME,
+            )
+            .await?;
+            assert_eq!(other_buffer.text(), buffer.text());
+
+            // The first page can take the session back, but has to start over.
+            session.detach();
+            let (attachment, _connection) = server.attach(&session, &headers).await?;
+            assert_eq!(attachment, Attachment::Reset);
+
+            server.stop().await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn test_remote_server_is_restarted_after_it_exits() -> Result<()> {
+    LocalSet::new()
+        .run_until(async {
+            let server = TestServer::start(&[]).await?;
+            let session = RpcSession::new(1000);
+            let mut messages = session.subscribe();
+            let (_, connection) = server.attach(&session, &[]).await?;
+            let worktree_id = add_worktree(&session, server.workspace_path()?).await?;
+            wait_for_entry(&mut messages, worktree_id, FILE_NAME).await?;
+
+            let process_id = std::fs::read_to_string(server.runtime_dir.join("server.pid"))?;
+            send_signal("KILL", process_id.trim()).await?;
+            let close_code = with_timeout("losing the server", async { connection.await? }).await?;
+            assert_eq!(close_code, Some(1011));
+            session.detach();
+
+            let (attachment, _connection) = server.attach(&session, &[]).await?;
+            assert_eq!(attachment, Attachment::Reset);
+            let worktree_id = add_worktree(&session, server.workspace_path()?).await?;
+            let buffer =
+                open_buffer(&session, &mut messages, worktree_id, "source/main.rs").await?;
+            assert_eq!(buffer.text(), "fn main() {}\n");
+            server.stop().await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn test_requests_need_token_and_same_origin() -> Result<()> {
+    let server = TestServer::start(&["--auth-token", TOKEN]).await?;
+
+    assert_eq!(server.get("/health", "").await?.0, 200);
+    assert_eq!(server.get("/api/config", "").await?.0, 401);
+    for path in ["/ws", "/ws/rpc"] {
+        assert_eq!(server.websocket_status(path, &[]).await?, 401);
+    }
+    for path in ["/?token=wrong", "/api/auth?token=wrong", "/api/auth"] {
+        let (status, headers, _) = server.get(path, "").await?;
+        assert_eq!(status, 401, "{path}");
+        assert!(!headers.contains("set-cookie"), "{headers}");
+    }
+
+    let (status, headers, _) = server.get(&format!("/?token={TOKEN}"), "").await?;
+    assert_eq!(status, 303);
+    assert!(headers.contains("location: /\r\n"), "{headers}");
+    let (status, headers, _) = server
+        .get(
+            &format!("/api/auth?token={TOKEN}"),
+            "X-Forwarded-Proto: https\r\n",
+        )
+        .await?;
+    assert_eq!(status, 204);
+    let cookie = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "))
+        .context("no cookie was set")?;
+    assert!(
+        cookie.contains("httponly; samesite=strict; secure"),
+        "{cookie}"
+    );
+    let (cookie, _) = cookie.split_once(';').context("no cookie attributes")?;
+
+    let (status, _, body) = server
+        .get("/api/config", &format!("Cookie: {cookie}\r\n"))
+        .await?;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body)?,
+        serde_json::json!({
+            "workspace_path": server.workspace_path()?,
+            "rpc_available": true,
+            "auth_required": true,
+        })
+    );
+
+    let origin = format!("http://{}", server.host);
+    for path in ["/ws", "/ws/rpc"] {
+        let status = server
+            .websocket_status(path, &[("cookie", cookie), ("origin", &origin)])
+            .await?;
+        assert_eq!(status, 101, "{path}");
+        let status = server
+            .websocket_status(
+                path,
+                &[("cookie", cookie), ("origin", "https://evil.example")],
+            )
+            .await?;
+        assert_eq!(status, 403, "{path}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn test_echo_endpoint_works_without_token() -> Result<()> {
+    let server = TestServer::start(&[]).await?;
+    assert_eq!(server.get("/api/config", "").await?.0, 200);
+    let rebound_host = [("host", "evil.example"), ("origin", "http://evil.example")];
+    assert_eq!(
+        server.websocket_status("/ws/rpc", &rebound_host).await?,
+        403
+    );
+
+    let (mut socket, _) = connect_async(format!("ws://{}/ws", server.host)).await?;
+    socket.send(Message::Text("한글".into())).await?;
+    let reply = with_timeout("waiting for the echo", async {
+        Ok(socket.next().await.context("the socket closed")??)
+    })
+    .await?;
+    assert_eq!(reply, Message::Text("echo: 한글".into()));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn test_workspace_is_not_exposed_to_network_without_token() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let output = with_timeout("refusing to start", async {
+        Ok(Command::new(env!("CARGO_BIN_EXE_zed_web_server"))
+            .args(["--bind", "0.0.0.0", "--port", "0", "--workspace"])
+            .arg(workspace.path())
+            .kill_on_drop(true)
+            .output()
+            .await?)
+    })
+    .await?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--auth-token is required"));
+    Ok(())
+}

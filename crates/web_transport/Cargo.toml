@@ -1,0 +1,38 @@
+[package]
+name = "web_transport"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/web_transport.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+clock.workspace = true
+futures.workspace = true
+log.workspace = true
+proto.workspace = true
+text.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures = "0.4"
+web-sys = { workspace = true, features = [
+    "BinaryType",
+    "CloseEvent",
+    "Event",
+    "Location",
+    "MessageEvent",
+    "WebSocket",
+    "Window",
+] }
+
+[dev-dependencies]
+rand.workspace = true

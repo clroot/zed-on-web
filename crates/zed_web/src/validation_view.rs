@@ -1,9 +1,12 @@
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, MouseButton,
-    SharedString, Stateful, Subscription, Window, actions, div, prelude::*, px, rgb,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, SharedString,
+    Subscription, Window, actions, div, prelude::*, px, rgb,
 };
 
 use crate::{
+    components::{
+        BACKGROUND, BORDER, ERROR, MUTED_TEXT, PANEL_BACKGROUND, SUCCESS, TEXT, WARNING, button,
+    },
     echo_connection::{ConnectionState, EchoConnection},
     text_input::TextInput,
 };
@@ -13,15 +16,6 @@ actions!(zed_web, [QuickOpen, Save, SearchProject]);
 const KEY_CONTEXT: &str = "ValidationView";
 const SAMPLE_LINE_COUNT: usize = 50;
 const NARROW_LAYOUT_WIDTH: f32 = 700.;
-
-const BACKGROUND: u32 = 0x282c33;
-const PANEL_BACKGROUND: u32 = 0x2f343e;
-const BORDER: u32 = 0x464b57;
-const TEXT: u32 = 0xdce0e5;
-const MUTED_TEXT: u32 = 0xa9afbc;
-const SUCCESS: u32 = 0xa1c181;
-const WARNING: u32 = 0xdec184;
-const ERROR: u32 = 0xd07277;
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
@@ -210,7 +204,8 @@ impl Focusable for ValidationView {
 
 impl Render for ValidationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Installed as a PWA, the page extends under the iPad's status bar and home indicator.
+        // Installed as a PWA, the page extends under the iPad's home indicator. The mode bar above
+        // this view avoids the status bar.
         let safe_area = window.insets().safe_area;
         let is_narrow = window.viewport_size().width < px(NARROW_LAYOUT_WIDTH);
 
@@ -225,7 +220,6 @@ impl Render for ValidationView {
             .text_color(rgb(TEXT))
             .font_family("IBM Plex Sans")
             .text_size(px(14.))
-            .pt(safe_area.top)
             .pr(safe_area.right)
             .pb(safe_area.bottom)
             .pl(safe_area.left)
@@ -289,21 +283,4 @@ fn row(label: &'static str, value: impl Into<SharedString>) -> Div {
                 .child(label),
         )
         .child(div().flex_1().min_w_0().truncate().child(value.into()))
-}
-
-fn button(id: &'static str, label: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(0x3b414d))
-        .cursor_pointer()
-        .hover(|style| style.bg(rgb(0x454b58)))
-        .active(|style| style.bg(rgb(0x2b3038)))
-        // Keeps focus, and with it the software keyboard, on the text input.
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(label)
 }

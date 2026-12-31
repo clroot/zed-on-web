@@ -17,6 +17,16 @@ anyhow.workspace = true
 axum = { version = "0.6", features = ["ws"] }
 clap.workspace = true
 env_logger.workspace = true
+futures.workspace = true
 log.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal"] }
+serde = { workspace = true, features = ["derive"] }
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tower-http = { workspace = true, features = ["fs", "set-header"] }
+
+[dev-dependencies]
+async-tungstenite = { workspace = true, features = ["tokio-runtime"] }
+proto.workspace = true
+serde_json.workspace = true
+web_transport = { path = "../web_transport" }

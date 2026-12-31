@@ -13,9 +13,13 @@ name = "zed_web"
 path = "src/main.rs"
 
 [dependencies]
+anyhow.workspace = true
+futures.workspace = true
 gpui.workspace = true
 log.workspace = true
+proto.workspace = true
 unicode-segmentation.workspace = true
+web_transport = { path = "../web_transport" }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 # Only the web entry point needs a platform. Depending on it everywhere would make host checks
@@ -24,7 +28,10 @@ gpui_platform.workspace = true
 # Keep `rev` in sync with the `gpui` entries in the workspace manifest.
 gpui_platform_web = { git = "https://github.com/zed-industries/gpui", rev = "ae352876787d0f3ec39592b7ba8fc6186eb4700e", default-features = false }
 js-sys.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 wasm-bindgen.workspace = true
+wasm-bindgen-futures = "0.4"
 web-sys = { workspace = true, features = [
     "BinaryType",
     "CloseEvent",
@@ -34,6 +41,7 @@ web-sys = { workspace = true, features = [
     "Event",
     "Location",
     "MessageEvent",
+    "Response",
     "WebSocket",
     "Window",
     "console",

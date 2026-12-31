@@ -225,6 +225,7 @@ members = [
     "crates/watch",
     "crates/web_search",
     "crates/web_search_providers",
+    "crates/web_transport",
     "crates/which_key",
     "crates/windows_resources",
     "crates/workspace",

@@ -1,18 +1,28 @@
 #![cfg_attr(target_family = "wasm", no_main)]
 
 #[cfg(target_family = "wasm")]
+mod app_view;
+#[cfg(any(test, target_family = "wasm"))]
+mod components;
+#[cfg(target_family = "wasm")]
+mod configuration;
+#[cfg(target_family = "wasm")]
 mod echo_connection;
+#[cfg(any(test, target_family = "wasm"))]
+mod file_tree;
 #[cfg(any(test, target_family = "wasm"))]
 mod text_input;
 #[cfg(target_family = "wasm")]
 mod validation_view;
+#[cfg(any(test, target_family = "wasm"))]
+mod workspace_view;
 
 #[cfg(target_family = "wasm")]
 use {
+    app_view::AppView,
     gpui::{App, AppContext as _, Application, WindowOptions},
     gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform},
     std::{borrow::Cow, rc::Rc},
-    validation_view::ValidationView,
     wasm_bindgen::prelude::*,
 };
 
@@ -45,9 +55,10 @@ pub fn start() {
 
         text_input::bind_keys(cx);
         validation_view::bind_keys(cx);
+        workspace_view::bind_keys(cx);
 
         let window = cx.open_window(WindowOptions::default(), |window, cx| {
-            cx.new(|cx| ValidationView::new(window, cx))
+            cx.new(|cx| AppView::new(window, cx))
         });
         cx.spawn(async move |cx| match window.await {
             Ok(_) => {
