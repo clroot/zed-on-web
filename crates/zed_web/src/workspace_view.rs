@@ -1,78 +1,81 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
-use anyhow::{Context as _, Result};
-use futures::{StreamExt as _, channel::mpsc};
+use anyhow::Result;
+use editor::{Editor, EditorEvent};
+use file_icons::FileIcons;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding,
-    SharedString, Subscription, Task, Window, actions, div, prelude::*, px, rgb, uniform_list,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
+    SharedString, Subscription, TaskExt as _, Window, div, prelude::*, px, uniform_list,
 };
-use proto::{
-    REMOTE_SERVER_PROJECT_ID, create_buffer_for_peer::Variant as BufferVariant, envelope::Payload,
+use language::Buffer;
+use project::{
+    Project, ProjectPath,
+    trusted_worktrees::{PathTrust, TrustedWorktrees},
 };
-use web_transport::{
-    Attachment, ConnectionState, IncomingMessage, RemoteBuffer, RpcSession, TextEdit,
+use remote::ConnectionState;
+use ui::{Banner, ListItem, ListItemSpacing, prelude::*};
+use util::rel_path::RelPath;
+use workspace::{
+    Save,
+    item::{Item as _, SaveOptions},
 };
+use worktree::Worktree;
 
-use crate::{
-    components::{
-        BACKGROUND, BORDER, ERROR, MUTED_TEXT, PANEL_BACKGROUND, SUCCESS, TEXT, WARNING, button,
-    },
-    file_tree::{FileTree, FileTreeRow, file_name},
-    text_input::{TextEdited, TextInput},
-};
+use crate::file_tree::{FileTree, FileTreeRow, file_name};
 
-actions!(zed_web_workspace, [Save]);
-
-const KEY_CONTEXT: &str = "WorkspaceView";
-const NARROW_LAYOUT_WIDTH: f32 = 700.;
-const FILE_TREE_WIDTH: f32 = 260.;
-const ROW_HEIGHT: f32 = 28.;
+/// Shares its name with the desktop app's workspace, which the default keymap refers to.
+const KEY_CONTEXT: &str = "Workspace";
+const NARROW_LAYOUT_WIDTH: Pixels = px(700.);
+const FILE_TREE_WIDTH: Pixels = px(260.);
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
+    let save = || Save { save_intent: None };
     cx.bind_keys([
-        KeyBinding::new("cmd-s", Save, context),
-        KeyBinding::new("ctrl-s", Save, context),
+        KeyBinding::new("cmd-s", save(), context),
+        KeyBinding::new("ctrl-s", save(), context),
     ]);
 }
 
-/// Browses and edits the files of one worktree on the remote server.
+/// Browses and edits the files of one worktree.
 pub struct WorkspaceView {
     focus_handle: FocusHandle,
-    session: RpcSession,
-    request_reconnect: Box<dyn Fn()>,
-    connection_state: ConnectionState,
-    workspace_path: String,
-    /// The worktree that is shown, once the server has added it.
-    worktree: Option<proto::AddWorktreeResponse>,
-    worktree_error: Option<SharedString>,
-    /// Includes worktrees that aren't shown, because updates can overtake the response that says
-    /// which one to show.
-    file_trees: HashMap<u64, FileTree>,
-    known_worktrees: Vec<proto::WorktreeMetadata>,
-    files: HashMap<String, OpenFile>,
-    active_path: Option<String>,
-    /// Buffers that the server has sent, but that no file has claimed yet.
-    received_buffers: HashMap<u64, ReceivedBuffer>,
-    /// The paths of the files that wait for a buffer.
-    awaited_buffers: HashMap<u64, String>,
-    _tasks: [Task<()>; 2],
+    project: Entity<Project>,
+    worktree: Entity<Worktree>,
+    file_tree: FileTree,
+    files: HashMap<Arc<RelPath>, OpenFile>,
+    active_path: Option<Arc<RelPath>>,
+    error: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
 }
 
-struct ReceivedBuffer {
-    buffer: RemoteBuffer,
-    is_complete: bool,
+/// The remote server no longer has this project's state, so it has to be opened again.
+pub struct ReopenRequested;
+
+impl EventEmitter<ReopenRequested> for WorkspaceView {}
+
+/// What carries over when the project is opened again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenFiles {
+    active_path: Option<Arc<RelPath>>,
+    /// The contents of files that have unsaved changes come with their paths.
+    files: Vec<(Arc<RelPath>, Option<String>)>,
 }
 
 enum OpenFile {
-    Loading,
-    Failed(SharedString),
-    Open(OpenBuffer),
+    Loading {
+        unsaved_text: Option<String>,
+    },
+    Failed {
+        error: SharedString,
+        unsaved_text: Option<String>,
+    },
+    Open(OpenEditor),
 }
 
-struct OpenBuffer {
-    buffer: RemoteBuffer,
-    editor: Entity<TextInput>,
+struct OpenEditor {
+    editor: Entity<Editor>,
+    buffer: Entity<Buffer>,
     save_status: SaveStatus,
     _subscription: Subscription,
 }
@@ -80,345 +83,159 @@ struct OpenBuffer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SaveStatus {
     Idle,
+    /// Unsaved changes were carried over, and may be based on an older version of the file.
+    Restored,
     Saving,
     Saved,
     Failed(SharedString),
-    /// The file changed on disk, and there are unsaved changes.
-    Conflict,
 }
 
 impl WorkspaceView {
     pub fn new(
-        session: RpcSession,
-        mut connection_states: mpsc::UnboundedReceiver<ConnectionState>,
-        request_reconnect: impl Fn() + 'static,
-        workspace_path: String,
+        project: Entity<Project>,
+        worktree: Entity<Worktree>,
+        open_files: OpenFiles,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut messages = session.subscribe();
-        let handle_messages = cx.spawn_in(window, async move |this, cx| {
-            while let Some(message) = messages.next().await {
-                let result = this.update_in(cx, |this, window, cx| {
-                    if let Err(error) = this.handle_message(message, window, cx) {
-                        log::error!("failed to handle a message from the server: {error:#}");
-                    }
-                });
-                if result.is_err() {
-                    break;
-                }
-            }
-        });
-        let handle_connection_states = cx.spawn_in(window, async move |this, cx| {
-            while let Some(state) = connection_states.next().await {
-                let result = this.update_in(cx, |this, window, cx| {
-                    this.set_connection_state(state, window, cx)
-                });
-                if result.is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
+        let mut subscriptions = vec![
+            cx.subscribe(&worktree, |_, _, _: &worktree::Event, cx| cx.notify()),
+            cx.observe(&project, |_, _, cx| cx.notify()),
+        ];
+        if let Some(remote_client) = project.read(cx).remote_client() {
+            subscriptions.push(cx.observe(&remote_client, |_, _, cx| cx.notify()));
+        }
+        if let Some(trusted_worktrees) = TrustedWorktrees::try_get_global(cx) {
+            subscriptions.push(cx.subscribe(&trusted_worktrees, |_, _, _, cx| cx.notify()));
+        }
+
+        let mut this = Self {
             focus_handle: cx.focus_handle(),
-            session,
-            request_reconnect: Box::new(request_reconnect),
-            connection_state: ConnectionState::Connecting,
-            workspace_path,
-            worktree: None,
-            worktree_error: None,
-            file_trees: HashMap::new(),
-            known_worktrees: Vec::new(),
+            project,
+            worktree,
+            file_tree: FileTree::default(),
             files: HashMap::new(),
-            active_path: None,
-            received_buffers: HashMap::new(),
-            awaited_buffers: HashMap::new(),
-            _tasks: [handle_messages, handle_connection_states],
-        }
-    }
-
-    fn set_connection_state(
-        &mut self,
-        state: ConnectionState,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let ConnectionState::Connected(attachment) = &state {
-            if *attachment != Attachment::Resumed {
-                self.worktree = None;
-                self.received_buffers.clear();
-                self.awaited_buffers.clear();
-            }
-            if self.worktree.is_none() {
-                self.add_worktree(window, cx);
-            }
-        }
-        self.connection_state = state;
-        cx.notify();
-    }
-
-    fn is_connected(&self) -> bool {
-        matches!(self.connection_state, ConnectionState::Connected(_))
-    }
-
-    fn add_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let request = self.session.request(proto::AddWorktree {
-            path: self.workspace_path.clone(),
-            project_id: REMOTE_SERVER_PROJECT_ID,
-            visible: true,
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = request.await;
-            this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok(worktree) => {
-                        this.worktree_error = None;
-                        this.show_worktree(worktree, window, cx);
-                    }
-                    Err(error) => this.worktree_error = Some(format!("{error:#}").into()),
-                }
-                cx.notify();
-            })
-        })
-        .detach_and_log_err(cx);
-    }
-
-    fn show_worktree(
-        &mut self,
-        worktree: proto::AddWorktreeResponse,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.worktree = Some(worktree);
-        self.remove_duplicate_worktrees(cx);
-        // After a reset, the server no longer knows the buffers of files that were open before.
-        for path in self.files.keys().cloned().collect::<Vec<_>>() {
-            self.request_buffer(path, window, cx);
-        }
-    }
-
-    /// Every page load adds the workspace again, so the worktrees of earlier ones are removed.
-    fn remove_duplicate_worktrees(&mut self, cx: &mut Context<Self>) {
-        let Some(worktree) = &self.worktree else {
-            return;
+            active_path: open_files.active_path,
+            error: None,
+            _subscriptions: subscriptions,
         };
-        for duplicate in &self.known_worktrees {
-            if duplicate.id != worktree.worktree_id
-                && duplicate.abs_path == worktree.canonicalized_path
-            {
-                let request = self.session.request(proto::RemoveWorktree {
-                    worktree_id: duplicate.id,
-                });
-                cx.spawn(async move |_, _| request.await.map(drop))
-                    .detach_and_log_err(cx);
-            }
+        for (path, unsaved_text) in open_files.files {
+            this.load_file(path, unsaved_text, window, cx);
         }
+        this
     }
 
-    fn handle_message(
-        &mut self,
-        message: IncomingMessage,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<()> {
-        match message.payload {
-            Payload::UpdateWorktree(update) => {
-                self.file_trees
-                    .entry(update.worktree_id)
-                    .or_default()
-                    .apply_update(update);
-            }
-            Payload::UpdateProject(update) => {
-                self.file_trees
-                    .retain(|id, _| update.worktrees.iter().any(|worktree| worktree.id == *id));
-                self.known_worktrees = update.worktrees;
-                self.remove_duplicate_worktrees(cx);
-            }
-            Payload::CreateBufferForPeer(message) => match message.variant {
-                Some(BufferVariant::State(state)) => {
-                    let buffer = RemoteBuffer::new(state)?;
-                    self.received_buffers.insert(
-                        buffer.id(),
-                        ReceivedBuffer {
-                            buffer,
-                            is_complete: false,
-                        },
-                    );
-                }
-                Some(BufferVariant::Chunk(chunk)) => {
-                    let received = self
-                        .received_buffers
-                        .get_mut(&chunk.buffer_id)
-                        .with_context(|| format!("unknown buffer {}", chunk.buffer_id))?;
-                    received.buffer.apply_operations(chunk.operations)?;
-                    received.is_complete |= chunk.is_last;
-                    self.claim_buffer(chunk.buffer_id, window, cx);
-                }
-                None => {}
-            },
-            Payload::UpdateBuffer(update) => {
-                if let Some(received) = self.received_buffers.get_mut(&update.buffer_id) {
-                    received.buffer.apply_operations(update.operations)?;
-                } else if let Some(open) = self.open_buffer_mut(update.buffer_id) {
-                    let edits = open.buffer.apply_operations(update.operations)?;
-                    open.editor.clone().update(cx, |editor, cx| {
-                        for edit in edits {
-                            editor.apply_external_edit(edit.range, &edit.new_text, window, cx);
+    pub fn open_files(&self, cx: &App) -> OpenFiles {
+        let files =
+            self.files
+                .iter()
+                .map(|(path, file)| {
+                    let unsaved_text = match file {
+                        OpenFile::Loading { unsaved_text }
+                        | OpenFile::Failed { unsaved_text, .. } => unsaved_text.clone(),
+                        OpenFile::Open(open) => {
+                            let buffer = open.buffer.read(cx);
+                            // Not `is_dirty`, which ignores the changes once losing the
+                            // connection has made the buffer read-only.
+                            buffer.has_unsaved_edits().then(|| buffer.text())
                         }
-                    });
-                }
-            }
-            Payload::UpdateBufferFile(update) => {
-                let file = update.file.context("missing file")?;
-                if let Some(received) = self.received_buffers.get_mut(&update.buffer_id) {
-                    received.buffer.did_update_file(&file);
-                } else if let Some(open) = self.open_buffer_mut(update.buffer_id) {
-                    open.buffer.did_update_file(&file);
-                    self.handle_change_on_disk(update.buffer_id, cx);
-                }
-            }
-            Payload::BufferSaved(saved) => {
-                self.did_save(saved.buffer_id, &saved.version, saved.mtime)
-            }
-            Payload::BufferReloaded(reloaded) => {
-                self.did_save(reloaded.buffer_id, &reloaded.version, reloaded.mtime)
-            }
-            Payload::RemoteStarted(_) | Payload::Ping(_) => {}
-            // The server may be waiting for an answer, and ignores this if it isn't.
-            _ => self.session.respond(
-                message.id,
-                proto::Error {
-                    message: "zed_web does not support this message".into(),
-                    ..Default::default()
-                },
-            )?,
+                    };
+                    (path.clone(), unsaved_text)
+                })
+                .collect();
+        OpenFiles {
+            active_path: self.active_path.clone(),
+            files,
         }
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub fn show_error(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.error = Some(error.into());
         cx.notify();
-        Ok(())
     }
 
-    /// Reloads the buffer if its file was changed by something else, unless that would mix those
-    /// changes with unsaved ones.
-    fn handle_change_on_disk(&mut self, buffer_id: u64, cx: &mut Context<Self>) {
-        let Some(open) = self.open_buffer_mut(buffer_id) else {
-            return;
-        };
-        // While saving, the change is most likely the save itself. This runs again afterwards.
-        if open.save_status == SaveStatus::Saving || !open.buffer.has_changed_on_disk() {
-            return;
-        }
-        if open.buffer.is_dirty() {
-            open.save_status = SaveStatus::Conflict;
-            return;
-        }
-        let request = self.session.request(proto::ReloadBuffers {
-            project_id: REMOTE_SERVER_PROJECT_ID,
-            buffer_ids: vec![buffer_id],
-        });
-        cx.spawn(async move |_, _| request.await.map(drop))
-            .detach_and_log_err(cx);
-    }
-
-    fn did_save(
-        &mut self,
-        buffer_id: u64,
-        version: &[proto::VectorClockEntry],
-        mtime: Option<proto::Timestamp>,
-    ) {
-        if let Some(received) = self.received_buffers.get_mut(&buffer_id) {
-            received.buffer.did_save(version, mtime);
-        } else if let Some(open) = self.open_buffer_mut(buffer_id) {
-            open.buffer.did_save(version, mtime);
-        }
-    }
-
-    fn open_buffer_mut(&mut self, buffer_id: u64) -> Option<&mut OpenBuffer> {
-        self.files.values_mut().find_map(|file| match file {
-            OpenFile::Open(open) if open.buffer.id() == buffer_id => Some(open),
-            _ => None,
-        })
-    }
-
-    fn open_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_file(&mut self, path: Arc<RelPath>, window: &mut Window, cx: &mut Context<Self>) {
         self.active_path = Some(path.clone());
-        match self.files.get(&path) {
+        match self.files.get_mut(&path) {
             Some(OpenFile::Open(open)) => {
                 let focus_handle = open.editor.focus_handle(cx);
                 window.focus(&focus_handle, cx);
             }
-            Some(OpenFile::Loading) => {}
-            Some(OpenFile::Failed(_)) | None => {
-                self.files.insert(path.clone(), OpenFile::Loading);
-                self.request_buffer(path, window, cx);
+            Some(OpenFile::Loading { .. }) => {}
+            Some(OpenFile::Failed { unsaved_text, .. }) => {
+                let unsaved_text = unsaved_text.take();
+                self.load_file(path, unsaved_text, window, cx);
             }
+            None => self.load_file(path, None, window, cx),
         }
         cx.notify();
     }
 
-    fn request_buffer(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(worktree) = &self.worktree else {
-            self.did_fail_to_open(&path, "The workspace is not available".into());
-            return;
-        };
-        let worktree_id = worktree.worktree_id;
-        let request = self.session.request(proto::OpenBufferByPath {
-            project_id: REMOTE_SERVER_PROJECT_ID,
-            worktree_id,
+    fn load_file(
+        &mut self,
+        path: Arc<RelPath>,
+        unsaved_text: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.files
+            .insert(path.clone(), OpenFile::Loading { unsaved_text });
+        let project_path = ProjectPath {
+            worktree_id: self.worktree.read(cx).id(),
             path: path.clone(),
-        });
+        };
+        let buffer = self
+            .project
+            .update(cx, |project, cx| project.open_buffer(project_path, cx));
         cx.spawn_in(window, async move |this, cx| {
-            let result = request.await;
+            let buffer = buffer.await;
             this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok(response) => {
-                        this.awaited_buffers.insert(response.buffer_id, path);
-                        this.claim_buffer(response.buffer_id, window, cx);
-                    }
-                    Err(error) => this.did_fail_to_open(&path, format!("{error:#}").into()),
-                }
-                cx.notify();
+                this.did_load_file(path, buffer, window, cx)
             })
         })
         .detach_and_log_err(cx);
     }
 
-    fn did_fail_to_open(&mut self, path: &str, error: SharedString) {
-        match self.files.get_mut(path) {
-            // Unsaved changes must stay accessible when a file can't be opened again.
-            Some(OpenFile::Open(open)) => open.save_status = SaveStatus::Failed(error),
-            Some(file) => *file = OpenFile::Failed(error),
-            None => {}
-        }
-    }
-
-    /// Shows a buffer once it has been received entirely and its file is known. These can happen
-    /// in either order.
-    fn claim_buffer(&mut self, buffer_id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let is_complete = self
-            .received_buffers
-            .get(&buffer_id)
-            .is_some_and(|received| received.is_complete);
-        if !is_complete || !self.awaited_buffers.contains_key(&buffer_id) {
-            return;
-        }
-        let (Some(received), Some(path)) = (
-            self.received_buffers.remove(&buffer_id),
-            self.awaited_buffers.remove(&buffer_id),
-        ) else {
-            return;
+    fn did_load_file(
+        &mut self,
+        path: Arc<RelPath>,
+        buffer: Result<Entity<Buffer>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        let unsaved_text = match self.files.get_mut(&path) {
+            Some(OpenFile::Loading { unsaved_text }) => unsaved_text.take(),
+            Some(OpenFile::Failed { .. } | OpenFile::Open(_)) | None => return,
         };
-        let buffer = received.buffer;
-        if let Some(OpenFile::Open(open)) = self.files.get_mut(&path) {
-            if let Err(error) = open.replace_buffer(buffer, window, cx) {
-                open.save_status = SaveStatus::Failed(format!("{error:#}").into());
+        let buffer = match buffer {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                let error = format!("{error:#}").into();
+                self.files.insert(
+                    path,
+                    OpenFile::Failed {
+                        error,
+                        unsaved_text,
+                    },
+                );
+                return;
             }
-            return;
-        }
+        };
 
-        let editor = cx.new(|cx| TextInput::multi_line(buffer.text(), cx));
+        let mut save_status = SaveStatus::Idle;
+        if let Some(unsaved_text) = unsaved_text
+            && buffer.read(cx).text() != unsaved_text
+        {
+            buffer.update(cx, |buffer, cx| buffer.set_text(unsaved_text, cx));
+            save_status = SaveStatus::Restored;
+        }
+        let project = self.project.clone();
+        let editor = cx.new(|cx| Editor::for_buffer(buffer.clone(), Some(project), window, cx));
         let subscription = cx.subscribe(&editor, {
             let path = path.clone();
-            move |this, _, edit: &TextEdited, cx| this.did_edit(&path, edit, cx)
+            move |this, _, event: &EditorEvent, cx| this.handle_editor_event(&path, event, cx)
         });
         if self.active_path.as_ref() == Some(&path) {
             let focus_handle = editor.focus_handle(cx);
@@ -426,29 +243,34 @@ impl WorkspaceView {
         }
         self.files.insert(
             path,
-            OpenFile::Open(OpenBuffer {
-                buffer,
+            OpenFile::Open(OpenEditor {
                 editor,
-                save_status: SaveStatus::Idle,
+                buffer,
+                save_status,
                 _subscription: subscription,
             }),
         );
     }
 
-    fn did_edit(&mut self, path: &str, edit: &TextEdited, cx: &mut Context<Self>) {
-        if let Some(OpenFile::Open(open)) = self.files.get_mut(path) {
-            match open.buffer.edit(edit.range.clone(), &edit.new_text) {
-                Ok(()) => {
-                    if matches!(open.save_status, SaveStatus::Saved | SaveStatus::Failed(_)) {
-                        open.save_status = SaveStatus::Idle;
-                    }
-                }
-                Err(error) => {
-                    log::error!("failed to edit {path}: {error:#}");
-                    open.save_status = SaveStatus::Failed(format!("{error:#}").into());
+    fn handle_editor_event(
+        &mut self,
+        path: &Arc<RelPath>,
+        event: &EditorEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            EditorEvent::BufferEdited => {
+                if let Some(OpenFile::Open(open)) = self.files.get_mut(path)
+                    && matches!(open.save_status, SaveStatus::Saved | SaveStatus::Failed(_))
+                {
+                    open.save_status = SaveStatus::Idle;
+                    cx.notify();
                 }
             }
-            cx.notify();
+            EditorEvent::DirtyChanged | EditorEvent::Saved | EditorEvent::FileHandleChanged => {
+                cx.notify()
+            }
+            _ => {}
         }
     }
 
@@ -457,7 +279,6 @@ impl WorkspaceView {
     }
 
     fn save_active_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_connected = self.is_connected();
         let Some(path) = self.active_path.clone() else {
             return;
         };
@@ -468,55 +289,25 @@ impl WorkspaceView {
             return;
         }
         cx.notify();
-        if !is_connected || self.worktree.is_none() {
+        if self.project.read(cx).is_disconnected(cx) {
             open.save_status = SaveStatus::Failed("Not connected to the server".into());
-            return;
-        }
-        if !open.buffer.is_dirty() {
-            open.save_status = SaveStatus::Saved;
             return;
         }
 
         open.save_status = SaveStatus::Saving;
-        let buffer_id = open.buffer.id();
-        let operations = open.buffer.pending_operations().to_vec();
-        let operation_count = operations.len();
-        let update = self.session.request(proto::UpdateBuffer {
-            project_id: REMOTE_SERVER_PROJECT_ID,
-            buffer_id,
-            operations,
+        let project = self.project.clone();
+        let save = open.editor.update(cx, |editor, cx| {
+            editor.save(SaveOptions::default(), project, window, cx)
         });
-        // The version makes the server wait for the operations above before it saves.
-        let save = self.session.request(proto::SaveBuffer {
-            project_id: REMOTE_SERVER_PROJECT_ID,
-            buffer_id,
-            version: open.buffer.version(),
-            new_path: None,
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = async {
-                update.await?;
-                this.update(cx, |this, _| {
-                    if let Some(open) = this.open_buffer_mut(buffer_id) {
-                        open.buffer.acknowledge_operations(operation_count);
-                    }
-                })?;
-                save.await
-            }
-            .await;
+        cx.spawn(async move |this, cx| {
+            let result = save.await;
             this.update(cx, |this, cx| {
-                // The buffer has been replaced if the server was restarted meanwhile.
                 if let Some(OpenFile::Open(open)) = this.files.get_mut(&path) {
                     open.save_status = match result {
-                        Ok(saved) if open.buffer.id() == buffer_id => {
-                            open.buffer.did_save(&saved.version, saved.mtime);
-                            SaveStatus::Saved
-                        }
-                        Ok(_) => SaveStatus::Idle,
+                        Ok(()) => SaveStatus::Saved,
                         Err(error) => SaveStatus::Failed(format!("{error:#}").into()),
                     };
                 }
-                this.handle_change_on_disk(buffer_id, cx);
                 cx.notify();
             })
         })
@@ -524,95 +315,126 @@ impl WorkspaceView {
     }
 
     fn click_row(&mut self, row: &FileTreeRow, window: &mut Window, cx: &mut Context<Self>) {
-        if !row.is_dir {
+        if !row.is_directory {
             self.open_file(row.path.clone(), window, cx);
             return;
         }
-        let Some(worktree_id) = self.worktree.as_ref().map(|worktree| worktree.worktree_id) else {
-            return;
-        };
-        let needs_loading = self
-            .file_trees
-            .get_mut(&worktree_id)
-            .is_some_and(|file_tree| file_tree.toggle_expanded(row.id));
-        if needs_loading {
-            let request = self.session.request(proto::ExpandProjectEntry {
-                project_id: REMOTE_SERVER_PROJECT_ID,
-                entry_id: row.id,
-            });
-            cx.spawn(async move |_, _| request.await.map(drop))
-                .detach_and_log_err(cx);
+        // The server only loads the contents of directories that git ignores on request.
+        if self.file_tree.toggle_expanded(row.id)
+            && let Some(expansion) = self
+                .worktree
+                .update(cx, |worktree, cx| worktree.expand_entry(row.id, cx))
+        {
+            expansion.detach_and_log_err(cx);
         }
         cx.notify();
     }
 
-    fn render_header(&self, is_narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let (label, color, detail) = match &self.connection_state {
-            ConnectionState::Connecting => ("Connecting", WARNING, None),
-            ConnectionState::Connected(_) => ("Connected", SUCCESS, None),
-            ConnectionState::Reconnecting { reason } => ("Reconnecting", WARNING, Some(reason)),
-            ConnectionState::Disconnected { reason } => ("Disconnected", ERROR, Some(reason)),
+    fn connection_state(&self, cx: &App) -> ConnectionState {
+        self.project
+            .read(cx)
+            .remote_connection_state(cx)
+            .unwrap_or(ConnectionState::Connected)
+    }
+
+    fn reconnect(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        cx.notify();
+        match self.connection_state(cx) {
+            ConnectionState::Disconnected => cx.emit(ReopenRequested),
+            ConnectionState::Connecting | ConnectionState::Reconnecting => {}
+            ConnectionState::Connected | ConnectionState::HeartbeatMissed => {
+                if let Some(remote_client) = self.project.read(cx).remote_client() {
+                    remote_client
+                        .update(cx, |remote_client, cx| remote_client.force_disconnect(cx))
+                        .detach_and_log_err(cx);
+                }
+            }
+        }
+    }
+
+    fn trust_worktree(&mut self, cx: &mut Context<Self>) {
+        let Some(trusted_worktrees) = TrustedWorktrees::try_get_global(cx) else {
+            return;
         };
-        div()
-            .flex()
+        let worktree_store = self.project.read(cx).worktree_store();
+        let paths = [PathTrust::Worktree(self.worktree.read(cx).id())];
+        trusted_worktrees.update(cx, |trusted_worktrees, cx| {
+            trusted_worktrees.trust(&worktree_store, paths.into_iter().collect(), cx)
+        });
+    }
+
+    fn render_header(&self, is_narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let (label, color) = match self.connection_state(cx) {
+            ConnectionState::Connecting => ("Connecting", Color::Warning),
+            ConnectionState::Connected => ("Connected", Color::Success),
+            ConnectionState::HeartbeatMissed => ("Not responding", Color::Warning),
+            ConnectionState::Reconnecting => ("Reconnecting", Color::Warning),
+            ConnectionState::Disconnected => ("Disconnected", Color::Error),
+        };
+        let detail = match (&self.error, label) {
+            (Some(error), _) => Label::new(error.clone()).color(Color::Error),
+            (None, "Disconnected") => Label::new(
+                "The session ended. It may have been opened elsewhere. Reconnecting keeps \
+                 unsaved changes.",
+            )
+            .color(Color::Error),
+            (None, _) => Label::new(self.worktree.read(cx).abs_path().display().to_string())
+                .color(Color::Muted),
+        };
+        h_flex()
             .flex_none()
-            .items_center()
             .gap_3()
             .px_3()
             .py_1()
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(cx.theme().colors().border)
             .when(is_narrow && self.active_path.is_some(), |this| {
-                this.child(button("show-files", "Files").on_click(cx.listener(
+                this.child(Button::new("show-files", "Files").on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
                         this.active_path = None;
                         cx.notify();
                     },
                 )))
             })
+            .child(div().flex_1().min_w_0().child(detail.truncate()))
+            .child(Label::new(label).color(color))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(MUTED_TEXT))
-                    .child(match detail {
-                        Some(detail) => SharedString::from(detail.clone()),
-                        None => self.workspace_path.clone().into(),
-                    }),
-            )
-            .child(div().flex_none().text_color(rgb(color)).child(label))
-            .child(
-                button("reconnect-workspace", "Reconnect")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, _| (this.request_reconnect)())),
+                Button::new("reconnect-workspace", "Reconnect")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reconnect(cx))),
             )
     }
 
-    fn render_file_tree(&self, cx: &mut Context<Self>) -> AnyElement {
-        let message = |text: SharedString, color| {
-            div()
-                .p_3()
-                .text_color(rgb(color))
-                .child(text)
-                .into_any_element()
-        };
-        if let Some(error) = &self.worktree_error {
-            return message(error.clone(), ERROR);
-        }
-        let rows = self
-            .worktree
-            .as_ref()
-            .and_then(|worktree| self.file_trees.get(&worktree.worktree_id))
-            .map(FileTree::visible_rows)
-            .unwrap_or_default();
-        if rows.is_empty() {
-            return message("Loading files…".into(), MUTED_TEXT);
-        }
+    fn render_trust_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let worktree_store = self.project.read(cx).worktree_store();
+        TrustedWorktrees::has_restricted_worktrees(&worktree_store, cx).then(|| {
+            Banner::new()
+                .severity(Severity::Warning)
+                .child(Label::new(
+                    "Restricted mode: language servers and project settings are off until you \
+                     trust this workspace.",
+                ))
+                .action_slot(
+                    Button::new("trust-workspace", "Trust").on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.trust_worktree(cx)),
+                    ),
+                )
+        })
+    }
 
-        let row_count = rows.len();
+    fn render_file_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self
+            .file_tree
+            .visible_rows(&self.worktree.read(cx).snapshot());
+        if rows.is_empty() {
+            return div()
+                .p_3()
+                .child(Label::new("No files").color(Color::Muted))
+                .into_any_element();
+        }
         uniform_list(
             "file-tree",
-            row_count,
+            rows.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 rows.get(range)
                     .unwrap_or_default()
@@ -630,35 +452,28 @@ impl WorkspaceView {
         row: FileTreeRow,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let is_active = self.active_path.as_ref() == Some(&row.path);
         let is_dirty = matches!(
             self.files.get(&row.path),
-            Some(OpenFile::Open(open)) if open.buffer.is_dirty()
+            Some(OpenFile::Open(open)) if open.buffer.read(cx).has_unsaved_edits()
         );
-        // The embedded fonts have no glyphs for arrows.
-        let icon = match (row.is_dir, row.is_expanded) {
-            (true, true) => "-",
-            (true, false) => "+",
-            (false, _) => "",
+        let icon = if row.is_directory {
+            FileIcons::get_folder_icon(row.is_expanded, row.path.as_std_path(), cx)
+        } else {
+            FileIcons::get_icon(row.path.as_std_path(), cx)
         };
-        div()
-            .id(("file-tree-row", row.id as usize))
-            .flex()
-            .items_center()
-            .gap_1()
-            .w_full()
-            .h(px(ROW_HEIGHT))
-            .pl(px(8. + 14. * row.depth as f32))
-            .pr_2()
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(0x363c46)))
-            .when(is_active, |this| this.bg(rgb(0x454a56)))
-            .when(row.is_ignored, |this| this.text_color(rgb(MUTED_TEXT)))
-            .child(div().flex_none().w(px(14.)).child(icon))
-            .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
-            .when(is_dirty, |this| {
-                this.child(div().flex_none().text_color(rgb(WARNING)).child("●"))
-            })
+        let color = if row.is_ignored {
+            Color::Ignored
+        } else {
+            Color::Default
+        };
+        ListItem::new(row.id.to_usize())
+            .spacing(ListItemSpacing::Sparse)
+            .indent_level(row.depth)
+            .indent_step_size(px(14.))
+            .toggle_state(self.active_path.as_ref() == Some(&row.path))
+            .start_slot::<Icon>(icon.map(|icon| Icon::from_path(icon).color(Color::Muted)))
+            .child(Label::new(row.name().to_string()).color(color).truncate())
+            .end_slot::<ui::Indicator>(is_dirty.then(|| ui::Indicator::dot().color(Color::Warning)))
             .on_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.click_row(&row, window, cx)
@@ -667,59 +482,49 @@ impl WorkspaceView {
     }
 
     fn render_active_file(&self, cx: &mut Context<Self>) -> AnyElement {
-        let message = |text: SharedString, color| {
-            div()
+        let message = |text: String, color| {
+            v_flex()
                 .size_full()
-                .flex()
                 .items_center()
                 .justify_center()
                 .p_3()
-                .text_color(rgb(color))
-                .child(text)
+                .child(Label::new(text).color(color))
                 .into_any_element()
         };
         let Some(path) = &self.active_path else {
-            return message("Select a file to edit".into(), MUTED_TEXT);
+            return message("Select a file to edit".into(), Color::Muted);
         };
         let open = match self.files.get(path) {
             Some(OpenFile::Open(open)) => open,
-            Some(OpenFile::Failed(error)) => {
-                return message(format!("Could not open {path}: {error}").into(), ERROR);
+            Some(OpenFile::Failed { error, .. }) => {
+                return message(
+                    format!("Could not open {}: {error}", path.as_unix_str()),
+                    Color::Error,
+                );
             }
-            Some(OpenFile::Loading) | None => {
-                return message(format!("Opening {path}…").into(), MUTED_TEXT);
+            Some(OpenFile::Loading { .. }) | None => {
+                return message(format!("Opening {}…", path.as_unix_str()), Color::Muted);
             }
         };
-        let (status, color) = open.status();
-        div()
+        let (status, color) = open.status(cx);
+        v_flex()
             .size_full()
-            .flex()
-            .flex_col()
             .child(
-                div()
-                    .flex()
+                h_flex()
                     .flex_none()
-                    .items_center()
                     .gap_3()
                     .px_3()
                     .py_1()
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(cx.theme().colors().border)
+                    .child(Label::new(file_name(path).to_string()))
                     .child(
                         div()
-                            .flex_none()
-                            .font_weight(FontWeight::BOLD)
-                            .child(file_name(path).to_string()),
-                    )
-                    .child(
-                        div()
-                            .id("save-status")
                             .flex_1()
                             .min_w_0()
-                            .text_color(rgb(color))
-                            .child(status),
+                            .child(Label::new(status).color(color).truncate()),
                     )
-                    .child(button("save", "Save").on_click(cx.listener(
+                    .child(Button::new("save", "Save").on_click(cx.listener(
                         |this, _: &ClickEvent, window, cx| this.save_active_file(window, cx),
                     ))),
             )
@@ -728,48 +533,23 @@ impl WorkspaceView {
     }
 }
 
-impl OpenBuffer {
-    /// Continues with a buffer from a server that has lost track of the current one. Unsaved
-    /// changes are kept.
-    fn replace_buffer(
-        &mut self,
-        mut buffer: RemoteBuffer,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<()> {
-        let editor_text = self.editor.read(cx).content().clone();
-        let text_on_disk = buffer.text();
-        let mut save_status = SaveStatus::Idle;
-        if self.buffer.is_dirty() {
-            if text_on_disk != self.buffer.saved_text() && text_on_disk != editor_text.as_ref() {
-                save_status = SaveStatus::Conflict;
-            }
-            if let Some(edit) = TextEdit::between(&text_on_disk, &editor_text) {
-                buffer.edit(edit.range, &edit.new_text)?;
-            }
-        } else if let Some(edit) = TextEdit::between(&editor_text, &text_on_disk) {
-            self.editor.update(cx, |editor, cx| {
-                editor.apply_external_edit(edit.range, &edit.new_text, window, cx)
-            });
-        }
-        self.buffer = buffer;
-        self.save_status = save_status;
-        Ok(())
-    }
-
-    fn status(&self) -> (SharedString, u32) {
+impl OpenEditor {
+    fn status(&self, cx: &App) -> (SharedString, Color) {
+        let buffer = self.buffer.read(cx);
         match &self.save_status {
-            SaveStatus::Saving => ("Saving…".into(), MUTED_TEXT),
-            SaveStatus::Failed(error) => (format!("Error: {error}").into(), ERROR),
-            SaveStatus::Conflict => (
+            SaveStatus::Saving => ("Saving…".into(), Color::Muted),
+            SaveStatus::Failed(error) => (format!("Error: {error}").into(), Color::Error),
+            _ if buffer.has_conflict() => (
                 "Changed on disk. Saving overwrites those changes.".into(),
-                WARNING,
+                Color::Warning,
             ),
-            SaveStatus::Idle | SaveStatus::Saved if self.buffer.is_dirty() => {
-                ("Unsaved changes".into(), WARNING)
-            }
-            SaveStatus::Saved => ("Saved".into(), SUCCESS),
-            SaveStatus::Idle => (SharedString::default(), MUTED_TEXT),
+            SaveStatus::Restored if buffer.has_unsaved_edits() => (
+                "Restored unsaved changes. Saving overwrites the file.".into(),
+                Color::Warning,
+            ),
+            _ if buffer.has_unsaved_edits() => ("Unsaved changes".into(), Color::Warning),
+            SaveStatus::Saved => ("Saved".into(), Color::Success),
+            SaveStatus::Idle | SaveStatus::Restored => (SharedString::default(), Color::Muted),
         }
     }
 }
@@ -790,46 +570,47 @@ impl Focusable for WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui_font = theme_settings::setup_ui_font(window, cx);
         let safe_area = window.insets().safe_area;
         let viewport_size = window.viewport_size();
         // Keeps the editor above both the home indicator and the software keyboard.
         let covered_height = viewport_size.height - window.fully_visible_bounds().bottom();
-        let is_narrow = viewport_size.width < px(NARROW_LAYOUT_WIDTH);
+        let is_narrow = viewport_size.width < NARROW_LAYOUT_WIDTH;
         let shows_file_tree = !is_narrow || self.active_path.is_none();
         let shows_editor = !is_narrow || self.active_path.is_some();
+        let colors = cx.theme().colors().clone();
 
-        div()
+        v_flex()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::save))
             .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(TEXT))
-            .font_family("IBM Plex Sans")
-            .text_size(px(14.))
+            .bg(colors.background)
+            .text_color(colors.text)
+            .text_ui(cx)
+            .font(ui_font)
             .pr(safe_area.right)
             .pb(covered_height)
             .pl(safe_area.left)
             .child(self.render_header(is_narrow, cx))
+            .children(self.render_trust_banner(cx))
             .child(
-                div()
-                    .flex()
+                h_flex()
                     .flex_1()
                     .min_h_0()
+                    .items_stretch()
                     .when(shows_file_tree, |this| {
                         this.child(
                             div()
                                 .h_full()
-                                .bg(rgb(PANEL_BACKGROUND))
+                                .bg(colors.panel_background)
                                 .border_r_1()
-                                .border_color(rgb(BORDER))
+                                .border_color(colors.border)
                                 .map(|this| {
                                     if is_narrow {
                                         this.w_full()
                                     } else {
-                                        this.flex_none().w(px(FILE_TREE_WIDTH))
+                                        this.flex_none().w(FILE_TREE_WIDTH)
                                     }
                                 })
                                 .child(self.render_file_tree(cx)),
@@ -841,6 +622,7 @@ impl Render for WorkspaceView {
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
+                                .bg(colors.editor_background)
                                 .child(self.render_active_file(cx)),
                         )
                     }),
@@ -850,335 +632,186 @@ impl Render for WorkspaceView {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+    use fs::{FakeFs, Fs as _};
     use gpui::{TestAppContext, VisualTestContext};
-    use proto::{Envelope, EnvelopedMessage};
+    use language::Capability;
+    use serde_json::json;
+    use settings::SettingsStore;
+    use util::{path, rel_path::rel_path};
 
-    const WORKSPACE_PATH: &str = "/workspace";
-    const FILE_PATH: &str = "hello.txt";
+    const FILE_PATH: &str = path!("/workspace/hello.txt");
 
-    /// Plays the part of the remote server.
-    struct TestServer {
-        session: RpcSession,
-        states: mpsc::UnboundedSender<ConnectionState>,
-        requests: mpsc::UnboundedReceiver<Vec<u8>>,
-        next_message_id: u32,
-    }
-
-    impl TestServer {
-        fn connect(&mut self, attachment: Attachment) {
-            let (sender, receiver) = mpsc::unbounded();
-            // The view only learns about the attachment through the connection state.
-            drop(self.session.attach(sender));
-            self.requests = receiver;
-            self.requests.try_recv().expect("attaching sends a request");
-            self.states
-                .unbounded_send(ConnectionState::Connected(attachment))
-                .expect("the view observes the state");
-        }
-
-        fn receive<T: EnvelopedMessage>(&mut self) -> (u32, T) {
-            let bytes = self.requests.try_recv().expect("nothing was sent");
-            let envelope = Envelope::decode_from_slice(&bytes).expect("malformed envelope");
-            let id = envelope.id;
-            let payload = format!("{:?}", envelope.payload);
-            let message = T::from_envelope(envelope)
-                .unwrap_or_else(|| panic!("expected {}, but got {payload}", T::NAME));
-            (id, message)
-        }
-
-        fn send(&mut self, responding_to: Option<u32>, message: impl EnvelopedMessage) {
-            let envelope = message.into_envelope(self.next_message_id, responding_to, None);
-            self.next_message_id += 1;
-            let mut bytes = Vec::new();
-            envelope.encode_to_buffer(&mut bytes).expect("encode");
-            self.session.handle_message(&bytes).expect("handle message");
-        }
-
-        fn add_worktree(&mut self, worktree_id: u64, cx: &mut VisualTestContext) {
-            cx.run_until_parked();
-            let (request_id, request) = self.receive::<proto::AddWorktree>();
-            assert_eq!(request.path, WORKSPACE_PATH);
-            self.send(
-                Some(request_id),
-                proto::AddWorktreeResponse {
-                    worktree_id,
-                    canonicalized_path: WORKSPACE_PATH.into(),
-                    ..Default::default()
-                },
-            );
-            self.send(
-                None,
-                proto::UpdateWorktree {
-                    worktree_id,
-                    updated_entries: vec![proto::Entry {
-                        id: 1,
-                        path: FILE_PATH.into(),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                },
-            );
-            cx.run_until_parked();
-        }
-
-        fn serve_buffer(&mut self, buffer_id: u64, text: &str, cx: &mut VisualTestContext) {
-            cx.run_until_parked();
-            let (request_id, request) = self.receive::<proto::OpenBufferByPath>();
-            assert_eq!(request.path, FILE_PATH);
-            self.send(Some(request_id), proto::OpenBufferResponse { buffer_id });
-            for variant in [
-                BufferVariant::State(proto::BufferState {
-                    id: buffer_id,
-                    base_text: text.into(),
-                    saved_version: vec![proto::VectorClockEntry {
-                        replica_id: 0,
-                        timestamp: 1,
-                    }],
-                    ..Default::default()
-                }),
-                BufferVariant::Chunk(proto::BufferChunk {
-                    buffer_id,
-                    operations: Vec::new(),
-                    is_last: true,
-                }),
-            ] {
-                self.send(
-                    None,
-                    proto::CreateBufferForPeer {
-                        variant: Some(variant),
-                        ..Default::default()
-                    },
-                );
-            }
-            cx.run_until_parked();
-        }
-    }
-
-    fn build_view(
+    async fn open_project(
+        file_system: &Arc<FakeFs>,
         cx: &mut TestAppContext,
-    ) -> (TestServer, Entity<WorkspaceView>, &mut VisualTestContext) {
+    ) -> (Entity<Project>, Entity<Worktree>) {
+        let project =
+            Project::test(file_system.clone(), [Path::new(path!("/workspace"))], cx).await;
+        let worktree = project.read_with(cx, |project, cx| {
+            project.visible_worktrees(cx).next().expect("no worktree")
+        });
+        cx.run_until_parked();
+        (project, worktree)
+    }
+
+    async fn build_view(
+        cx: &mut TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<WorkspaceView>, &mut VisualTestContext) {
         cx.update(|cx| {
-            crate::text_input::bind_keys(cx);
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
             bind_keys(cx);
         });
-        let session = RpcSession::new(1000);
-        let (states, state_receiver) = mpsc::unbounded();
-        let mut server = TestServer {
-            session: session.clone(),
-            states,
-            requests: mpsc::unbounded().1,
-            next_message_id: 10,
-        };
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            WorkspaceView::new(
-                session,
-                state_receiver,
-                || {},
-                WORKSPACE_PATH.into(),
-                window,
-                cx,
+        let file_system = FakeFs::new(cx.executor());
+        file_system
+            .insert_tree(
+                path!("/workspace"),
+                json!({
+                    "hello.txt": "안녕\n",
+                    "Apple.txt": "",
+                    "source": { "nested": { "main.rs": "" } },
+                }),
             )
+            .await;
+        let (project, worktree) = open_project(&file_system, cx).await;
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            WorkspaceView::new(project, worktree, OpenFiles::default(), window, cx)
         });
-        server.connect(Attachment::New);
-        server.add_worktree(1, cx);
-        (server, view, cx)
+        (file_system, view, cx)
     }
 
-    fn open_file(
-        server: &mut TestServer,
-        view: &Entity<WorkspaceView>,
-        text: &str,
-        cx: &mut VisualTestContext,
-    ) {
-        view.update_in(cx, |view, window, cx| {
-            let file_tree = view.file_trees.get(&1).expect("no file tree");
-            let row = file_tree.visible_rows().remove(0);
-            view.click_row(&row, window, cx);
-        });
-        server.serve_buffer(7, text, cx);
-    }
-
-    fn with_open_file<R>(
-        view: &Entity<WorkspaceView>,
-        cx: &mut VisualTestContext,
-        read: impl FnOnce(&OpenBuffer, &str) -> R,
-    ) -> R {
+    fn row_names(view: &Entity<WorkspaceView>, cx: &mut VisualTestContext) -> Vec<String> {
         view.read_with(cx, |view, cx| {
-            let Some(OpenFile::Open(open)) = view.files.get(FILE_PATH) else {
-                panic!("the file is not open");
-            };
-            assert_eq!(open.editor.read(cx).content().as_ref(), open.buffer.text());
-            read(open, open.editor.read(cx).content())
+            let worktree = view.worktree.read(cx).snapshot();
+            let rows = view.file_tree.visible_rows(&worktree);
+            rows.iter()
+                .map(|row| format!("{}{}", "  ".repeat(row.depth), row.name()))
+                .collect()
+        })
+    }
+
+    fn click(view: &Entity<WorkspaceView>, name: &str, cx: &mut VisualTestContext) {
+        view.update_in(cx, |view, window, cx| {
+            let worktree = view.worktree.read(cx).snapshot();
+            let rows = view.file_tree.visible_rows(&worktree);
+            let row = rows
+                .iter()
+                .find(|row| row.name() == name)
+                .expect("no such row");
+            view.click_row(row, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn status(view: &Entity<WorkspaceView>, cx: &mut VisualTestContext) -> String {
+        view.read_with(cx, |view, cx| match view.files.get(rel_path("hello.txt")) {
+            Some(OpenFile::Open(open)) => open.status(cx).0.to_string(),
+            _ => panic!("the file is not open"),
         })
     }
 
     #[gpui::test]
-    fn test_editing_and_saving(cx: &mut TestAppContext) {
-        let (mut server, view, cx) = build_view(cx);
-        open_file(&mut server, &view, "안녕\n", cx);
-        with_open_file(&view, cx, |open, text| {
-            assert_eq!(text, "안녕\n");
-            assert!(!open.buffer.is_dirty());
-        });
+    async fn test_directories_expand_in_place(cx: &mut TestAppContext) {
+        let (_, view, cx) = build_view(cx).await;
+        assert_eq!(row_names(&view, cx), ["source", "Apple.txt", "hello.txt"]);
+        click(&view, "source", cx);
+        click(&view, "nested", cx);
+        assert_eq!(
+            row_names(&view, cx),
+            [
+                "source",
+                "  nested",
+                "    main.rs",
+                "Apple.txt",
+                "hello.txt"
+            ]
+        );
+        click(&view, "source", cx);
+        assert_eq!(row_names(&view, cx), ["source", "Apple.txt", "hello.txt"]);
+    }
+
+    #[gpui::test]
+    async fn test_editing_and_saving(cx: &mut TestAppContext) {
+        let (file_system, view, cx) = build_view(cx).await;
+        click(&view, "hello.txt", cx);
+        assert_eq!(status(&view, cx), "");
 
         // Opening the file focused its editor.
-        cx.simulate_keystrokes("end enter cmd-s");
+        cx.simulate_input("한글 ");
+        assert_eq!(status(&view, cx), "Unsaved changes");
+        cx.simulate_keystrokes("cmd-s");
         cx.run_until_parked();
-        let (update_id, update) = server.receive::<proto::UpdateBuffer>();
-        assert_eq!((update.buffer_id, update.operations.len()), (7, 1));
-        let (save_id, save) = server.receive::<proto::SaveBuffer>();
-        server.send(Some(update_id), proto::Ack {});
-        server.send(
-            Some(save_id),
-            proto::BufferSaved {
-                buffer_id: 7,
-                version: save.version,
-                ..Default::default()
-            },
-        );
-        cx.run_until_parked();
-        with_open_file(&view, cx, |open, text| {
-            assert_eq!(text, "안녕\n\n");
-            assert_eq!(open.save_status, SaveStatus::Saved);
-            assert!(!open.buffer.is_dirty());
-            assert!(open.buffer.pending_operations().is_empty());
-        });
-    }
+        assert_eq!(status(&view, cx), "Saved");
+        let text = file_system.load(Path::new(FILE_PATH)).await;
+        assert_eq!(text.expect("no file"), "한글 안녕\n");
 
-    #[gpui::test]
-    fn test_changes_on_disk_reload_only_unmodified_files(cx: &mut TestAppContext) {
-        let (mut server, view, cx) = build_view(cx);
-        open_file(&mut server, &view, "one", cx);
-        let file_update = |seconds| proto::UpdateBufferFile {
-            buffer_id: 7,
-            file: Some(proto::File {
-                mtime: Some(proto::Timestamp { seconds, nanos: 0 }),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        server.send(None, file_update(5));
-        cx.run_until_parked();
-        let (_, request) = server.receive::<proto::ReloadBuffers>();
-        assert_eq!(request.buffer_ids, [7]);
-
-        cx.simulate_keystrokes("enter");
-        server.send(None, file_update(6));
-        cx.run_until_parked();
-        server
-            .requests
-            .try_recv()
-            .expect_err("reloading would discard the changes");
-        with_open_file(&view, cx, |open, _| {
-            assert_eq!(open.save_status, SaveStatus::Conflict);
-        });
-    }
-
-    #[gpui::test]
-    fn test_failed_save_is_shown_and_can_be_retried(cx: &mut TestAppContext) {
-        let (mut server, view, cx) = build_view(cx);
-        open_file(&mut server, &view, "a", cx);
-        cx.simulate_keystrokes("enter cmd-s");
-        cx.run_until_parked();
-        let (update_id, _) = server.receive::<proto::UpdateBuffer>();
-        let (save_id, _) = server.receive::<proto::SaveBuffer>();
-        server.send(Some(update_id), proto::Ack {});
-        server.send(
-            Some(save_id),
-            proto::Error {
-                message: "disk full".into(),
-                ..Default::default()
-            },
-        );
-        cx.run_until_parked();
-        with_open_file(&view, cx, |open, _| {
-            assert!(open.status().0.contains("disk full"));
-            assert!(open.buffer.is_dirty());
-        });
-
+        cx.simulate_input("a");
         cx.simulate_keystrokes("ctrl-s");
         cx.run_until_parked();
-        server.receive::<proto::UpdateBuffer>();
-        server.receive::<proto::SaveBuffer>();
+        let text = file_system.load(Path::new(FILE_PATH)).await;
+        assert_eq!(text.expect("no file"), "한글 a안녕\n");
     }
 
     #[gpui::test]
-    fn test_reset_keeps_unsaved_changes(cx: &mut TestAppContext) {
-        let (mut server, view, cx) = build_view(cx);
-        open_file(&mut server, &view, "one", cx);
-        cx.simulate_keystrokes("end enter");
-
-        server.connect(Attachment::Reset);
-        server.add_worktree(2, cx);
-        server.serve_buffer(8, "one", cx);
-        with_open_file(&view, cx, |open, text| {
-            assert_eq!(text, "one\n");
-            assert_eq!(open.buffer.id(), 8);
-            assert!(open.buffer.is_dirty());
-            assert_eq!(open.save_status, SaveStatus::Idle);
-        });
-
-        server.connect(Attachment::Reset);
-        server.add_worktree(3, cx);
-        server.serve_buffer(9, "changed elsewhere", cx);
-        with_open_file(&view, cx, |open, text| {
-            assert_eq!(text, "one\n");
-            assert_eq!(open.save_status, SaveStatus::Conflict);
-        });
-    }
-
-    #[gpui::test]
-    fn test_reset_reloads_unmodified_files(cx: &mut TestAppContext) {
-        let (mut server, view, cx) = build_view(cx);
-        open_file(&mut server, &view, "one", cx);
-        server.connect(Attachment::Reset);
-        server.add_worktree(2, cx);
-        server.serve_buffer(8, "two", cx);
-        with_open_file(&view, cx, |open, text| {
-            assert_eq!(text, "two");
-            assert!(!open.buffer.is_dirty());
-        });
-    }
-
-    #[gpui::test]
-    fn test_resuming_keeps_buffers(cx: &mut TestAppContext) {
-        let (mut server, view, cx) = build_view(cx);
-        open_file(&mut server, &view, "one", cx);
-        server.connect(Attachment::Resumed);
-        cx.run_until_parked();
-        server
-            .requests
-            .try_recv()
-            .expect_err("resuming needs no requests");
-        with_open_file(&view, cx, |open, _| assert_eq!(open.buffer.id(), 7));
-    }
-
-    #[gpui::test]
-    fn test_worktrees_of_earlier_pages_are_removed(cx: &mut TestAppContext) {
-        let (mut server, _view, cx) = build_view(cx);
-        let worktree = |id, path: &str| proto::WorktreeMetadata {
-            id,
-            abs_path: path.into(),
-            ..Default::default()
+    async fn test_changes_on_disk_conflict_with_unsaved_ones(cx: &mut TestAppContext) {
+        let (file_system, view, cx) = build_view(cx).await;
+        click(&view, "hello.txt", cx);
+        let write = async |text: &str| {
+            file_system
+                .save(Path::new(FILE_PATH), &text.into(), text::LineEnding::Unix)
+                .await
+                .expect("could not write the file");
         };
-        server.send(
-            None,
-            proto::UpdateProject {
-                worktrees: vec![
-                    worktree(1, WORKSPACE_PATH),
-                    worktree(5, WORKSPACE_PATH),
-                    worktree(6, "/other"),
-                ],
-                ..Default::default()
-            },
-        );
+        write("changed").await;
         cx.run_until_parked();
-        let (_, request) = server.receive::<proto::RemoveWorktree>();
-        assert_eq!(request.worktree_id, 5);
-        server
-            .requests
-            .try_recv()
-            .expect_err("only one worktree is removed");
+        assert_eq!(status(&view, cx), "");
+
+        cx.simulate_input("a");
+        write("changed again").await;
+        cx.run_until_parked();
+        assert!(status(&view, cx).starts_with("Changed on disk"));
+    }
+
+    #[gpui::test]
+    async fn test_unsaved_changes_survive_reopening_the_project(cx: &mut TestAppContext) {
+        let (file_system, view, cx) = build_view(cx).await;
+        click(&view, "Apple.txt", cx);
+        click(&view, "hello.txt", cx);
+        cx.simulate_input("한글 ");
+        // The project does this when it loses its connection.
+        view.update(cx, |view, cx| {
+            for file in view.files.values() {
+                if let OpenFile::Open(open) = file {
+                    open.buffer.update(cx, |buffer, cx| {
+                        buffer.set_capability(Capability::ReadOnly, cx)
+                    });
+                }
+            }
+        });
+        assert_eq!(status(&view, cx), "Unsaved changes");
+        let open_files = view.read_with(cx, |view, cx| view.open_files(cx));
+
+        let (project, worktree) = open_project(&file_system, cx).await;
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            WorkspaceView::new(project, worktree, open_files.clone(), window, cx)
+        });
+        cx.run_until_parked();
+        assert!(status(&view, cx).starts_with("Restored"));
+        view.read_with(cx, |view, cx| {
+            let mut restored = view.open_files(cx);
+            let mut expected = open_files;
+            restored.files.sort();
+            expected.files.sort();
+            assert_eq!(restored, expected);
+        });
+        cx.simulate_keystrokes("cmd-s");
+        cx.run_until_parked();
+        let text = file_system.load(Path::new(FILE_PATH)).await;
+        assert_eq!(text.expect("no file"), "한글 안녕\n");
     }
 }

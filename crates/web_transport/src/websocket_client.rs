@@ -14,7 +14,7 @@ use crate::{CLOSE_CODE_REPLACED, ConnectionState, RpcSession};
 
 const MINIMUM_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const MAXIMUM_RECONNECT_DELAY: Duration = Duration::from_secs(15);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -198,14 +198,14 @@ impl Connection {
     }
 }
 
-enum SocketEvent {
+pub(crate) enum SocketEvent {
     Opened,
     Message(Vec<u8>),
     Closed { code: u16, reason: String },
 }
 
 /// Owns a browser socket together with the callbacks it holds, detaching them before they drop.
-struct Socket {
+pub(crate) struct Socket {
     socket: WebSocket,
     _on_open: Closure<dyn FnMut(Event)>,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
@@ -213,7 +213,7 @@ struct Socket {
 }
 
 impl Socket {
-    fn open(url: &str) -> Result<(Self, mpsc::UnboundedReceiver<SocketEvent>)> {
+    pub(crate) fn open(url: &str) -> Result<(Self, mpsc::UnboundedReceiver<SocketEvent>)> {
         let socket = WebSocket::new(url)
             .map_err(describe_error)
             .with_context(|| format!("could not open {url}"))?;
@@ -252,7 +252,7 @@ impl Socket {
         ))
     }
 
-    fn send(&self, message: &[u8]) -> Result<()> {
+    pub(crate) fn send(&self, message: &[u8]) -> Result<()> {
         self.socket
             .send_with_u8_array(message)
             .map_err(describe_error)
@@ -286,7 +286,7 @@ fn event_callback<E: wasm_bindgen::convert::FromWasmAbi + 'static>(
 }
 
 /// Resolves after `duration`, or later while the browser throttles the page.
-fn sleep(duration: Duration) -> impl Future<Output = ()> {
+pub(crate) fn sleep(duration: Duration) -> impl Future<Output = ()> {
     let (sender, receiver) = oneshot::channel::<()>();
     let callback = Closure::once_into_js(move || drop(sender));
     let scheduled = web_sys::window()

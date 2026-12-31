@@ -51,6 +51,7 @@ dirs.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 futures.workspace = true
+web-time.workspace = true
 web_smol.workspace = true
 
 [target.'cfg(any(unix, not(target_family = "wasm")))'.dependencies]

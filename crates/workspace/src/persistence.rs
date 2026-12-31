@@ -1798,6 +1798,10 @@ impl WorkspaceDb {
                 use_podman = Some(options.use_podman);
                 remote_env = serde_json::to_string(&options.remote_env).ok();
             }
+            #[cfg(target_family = "wasm")]
+            RemoteConnectionOptions::Web(_) => {
+                anyhow::bail!("browsers don't persist workspaces");
+            }
             #[cfg(any(test, feature = "test-support"))]
             RemoteConnectionOptions::Mock(options) => {
                 kind = RemoteConnectionKind::Ssh;
@@ -1884,10 +1888,20 @@ impl WorkspaceDb {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     query! {
         pub async fn next_id() -> Result<WorkspaceId> {
             INSERT INTO workspaces DEFAULT VALUES RETURNING workspace_id
         }
+    }
+
+    /// Browsers don't persist workspaces, so ids only have to be unique until the page is closed.
+    #[cfg(target_family = "wasm")]
+    pub async fn next_id(&self) -> Result<WorkspaceId> {
+        static NEXT_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+        Ok(WorkspaceId(
+            NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ))
     }
 
     fn recent_workspaces(
@@ -2832,6 +2846,10 @@ fn remote_identity_columns(
             Some(remote_user.to_string()),
             None,
         ),
+        #[cfg(target_family = "wasm")]
+        Some(RemoteConnectionIdentity::Web { url }) => {
+            (Some("web"), Some(url.to_string()), None, None)
+        }
         #[cfg(any(test, feature = "test-support"))]
         Some(RemoteConnectionIdentity::Mock { id }) => {
             (Some("mock"), Some(id.to_string()), None, None)

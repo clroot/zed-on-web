@@ -9,10 +9,11 @@ use tokio::{
     sync::{Mutex, watch},
 };
 
-use crate::remote_server::{RemoteServer, RemoteServerStreams};
+use crate::remote_server::{RemoteServer, RemoteServerStreams, SessionRequest};
 
-/// Tells the client not to reconnect by itself. Keep in sync with `web_transport`.
+/// These tell the client not to reconnect by itself. Keep them in sync with `web_transport`.
 const CLOSE_CODE_REPLACED: u16 = 4001;
+const CLOSE_CODE_SESSION_LOST: u16 = 4002;
 const CLOSE_CODE_NORMAL: u16 = 1000;
 const CLOSE_CODE_INTERNAL_ERROR: u16 = 1011;
 /// The protocol limits close reasons to 123 bytes.
@@ -28,6 +29,7 @@ pub struct RpcBridge {
 
 enum Outcome {
     Replaced,
+    SessionLost,
     Disconnected,
 }
 
@@ -44,11 +46,15 @@ impl RpcBridge {
         self.remote_server.stop().await
     }
 
-    pub async fn serve(&self, mut socket: WebSocket) {
-        let (code, reason) = match self.forward_messages(&mut socket).await {
+    pub async fn serve(&self, mut socket: WebSocket, session: SessionRequest) {
+        let (code, reason) = match self.forward_messages(&mut socket, session).await {
             Ok(Outcome::Replaced) => {
                 log::info!("RPC connection replaced by a newer one");
                 (CLOSE_CODE_REPLACED, "replaced by a newer connection".into())
+            }
+            Ok(Outcome::SessionLost) => {
+                log::info!("RPC connection refused, because its session is gone");
+                (CLOSE_CODE_SESSION_LOST, "the session has ended".into())
             }
             Ok(Outcome::Disconnected) => {
                 log::info!("RPC connection closed");
@@ -74,7 +80,11 @@ impl RpcBridge {
         }
     }
 
-    async fn forward_messages(&self, socket: &mut WebSocket) -> Result<Outcome> {
+    async fn forward_messages(
+        &self,
+        socket: &mut WebSocket,
+        session: SessionRequest,
+    ) -> Result<Outcome> {
         let mut newest_connection = self.newest_connection.subscribe();
         let mut connection = 0;
         self.newest_connection.send_modify(|newest_connection| {
@@ -88,7 +98,9 @@ impl RpcBridge {
         if *newest_connection.borrow() != connection {
             return Ok(Outcome::Replaced);
         }
-        let streams = self.remote_server.connect().await?;
+        let Some(streams) = self.remote_server.connect(session).await? else {
+            return Ok(Outcome::SessionLost);
+        };
         log::info!("RPC connection established");
 
         tokio::select! {

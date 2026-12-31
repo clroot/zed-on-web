@@ -17,6 +17,8 @@ pub mod shell_builder;
 #[cfg(not(target_family = "wasm"))]
 pub mod shell_env;
 #[cfg(target_family = "wasm")]
+pub mod web_executor;
+#[cfg(target_family = "wasm")]
 mod web_native;
 
 pub mod disambiguate;

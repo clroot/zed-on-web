@@ -1,10 +1,6 @@
 #[cfg_attr(target_family = "wasm", path = "web_kvp.rs")]
 pub mod kvp;
-#[cfg(not(target_family = "wasm"))]
 pub mod query;
-#[cfg(target_family = "wasm")]
-#[path = "web_sqlez.rs"]
-pub mod sqlez;
 
 // Re-export
 pub use anyhow;
@@ -15,9 +11,7 @@ use gpui::{App, AppContext, Global};
 pub use indoc::indoc;
 pub use inventory;
 pub use paths::database_dir;
-#[cfg(not(target_family = "wasm"))]
 pub use sqlez;
-#[cfg(not(target_family = "wasm"))]
 pub use sqlez_macros;
 pub use uuid;
 

@@ -95,8 +95,8 @@ pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
 
 use collections::{HashMap, HashSet, IndexSet};
 use gpui::{
-    App, Context, Entity, EntityId, Font, HighlightStyle, Hsla, LineLayout, Pixels, UnderlineStyle,
-    WeakEntity,
+    App, AppContext as _, Context, Entity, EntityId, Font, HighlightStyle, Hsla, LineLayout,
+    Pixels, UnderlineStyle, WeakEntity,
 };
 use language::{
     LanguageAwareStyling, Point, Subscription as BufferSubscription,
@@ -125,11 +125,13 @@ use std::{
     any::TypeId,
     borrow::Cow,
     fmt::Debug,
+    future::Future,
     iter,
     num::NonZeroU32,
     ops::{self, Add, Range, RangeInclusive, Sub},
     slice,
     sync::Arc,
+    time::Duration,
 };
 
 use crate::{
@@ -2754,6 +2756,30 @@ impl DisplayPointConverter<'_> {
     }
 }
 
+/// Blocks until a computation that only ever yields to others is complete.
+fn run_computation<F: Future>(computation: F) -> F::Output {
+    #[cfg(not(target_family = "wasm"))]
+    return gpui::block_on(computation);
+    #[cfg(target_family = "wasm")]
+    return util::web_executor::run(computation);
+}
+
+/// Blocks on a computation that only ever yields to others. If it takes longer than `timeout`, it
+/// continues in the background.
+pub(crate) fn run_with_timeout<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
+    timeout: Duration,
+    computation: F,
+    cx: &App,
+) -> Result<T, impl Future<Output = T> + Send + 'static + use<T, F>> {
+    #[cfg(not(target_family = "wasm"))]
+    return cx
+        .foreground_executor()
+        .block_with_timeout(timeout, cx.background_spawn(computation));
+    #[cfg(target_family = "wasm")]
+    return util::web_executor::run_with_timeout(timeout, computation)
+        .map_err(|computation| cx.background_spawn(computation));
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -2763,9 +2789,7 @@ pub mod tests {
     };
     use Bias::*;
     use block_map::BlockPlacement;
-    use gpui::{
-        App, AppContext as _, BorrowAppContext, Element, Hsla, Rgba, div, font, observe, px,
-    };
+    use gpui::{App, BorrowAppContext, Element, Hsla, Rgba, div, font, observe, px};
     use language::{
         Buffer, Diagnostic, DiagnosticEntry, DiagnosticSet, Language, LanguageConfig,
         LanguageMatcher,

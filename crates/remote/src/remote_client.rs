@@ -1,5 +1,7 @@
 #[cfg(any(test, feature = "test-support"))]
 use crate::transport::mock::ConnectGuard;
+#[cfg(target_family = "wasm")]
+use crate::transport::web::WebRemoteConnection;
 #[cfg(not(target_family = "wasm"))]
 use crate::transport::{
     docker::DockerExecConnection, ssh::SshRemoteConnection, wsl::WslRemoteConnection,
@@ -1520,6 +1522,13 @@ impl ConnectionPool {
                                 opts.connection_type()
                             ))
                         }
+                        #[cfg(target_family = "wasm")]
+                        RemoteConnectionOptions::Web(opts) => {
+                            // Only reconnecting clients know the server's operating system.
+                            WebRemoteConnection::new(opts, known_os.is_some(), delegate, cx)
+                                .await
+                                .map(|connection| Arc::new(connection) as Arc<dyn RemoteConnection>)
+                        }
                         #[cfg(any(test, feature = "test-support"))]
                         RemoteConnectionOptions::Mock(opts) => match cx.update(|cx| {
                             cx.default_global::<crate::transport::mock::MockConnectionRegistry>()
@@ -1567,6 +1576,8 @@ pub enum RemoteConnectionOptions {
     Ssh(SshConnectionOptions),
     Wsl(WslConnectionOptions),
     Docker(DockerConnectionOptions),
+    #[cfg(target_family = "wasm")]
+    Web(crate::transport::web::WebConnectionOptions),
     #[cfg(any(test, feature = "test-support"))]
     Mock(crate::transport::mock::MockConnectionOptions),
 }
@@ -1597,6 +1608,8 @@ impl RemoteConnectionOptions {
                 "docker:{}@{}:{}",
                 options.remote_user, options.name, options.container_id
             ),
+            #[cfg(target_family = "wasm")]
+            Self::Web(options) => format!("web:{}", options.url),
             #[cfg(any(test, feature = "test-support"))]
             Self::Mock(options) => format!("mock:{}", options.id),
         }
@@ -1616,6 +1629,8 @@ impl RemoteConnectionOptions {
                     opts.name.clone()
                 }
             }
+            #[cfg(target_family = "wasm")]
+            RemoteConnectionOptions::Web(opts) => opts.url.clone(),
             #[cfg(any(test, feature = "test-support"))]
             RemoteConnectionOptions::Mock(opts) => format!("mock-{}", opts.id),
         }
@@ -1634,6 +1649,8 @@ impl RemoteConnectionOptions {
                     "docker"
                 }
             }
+            #[cfg(target_family = "wasm")]
+            RemoteConnectionOptions::Web(_) => "web",
             #[cfg(any(test, feature = "test-support"))]
             RemoteConnectionOptions::Mock(_) => "mock",
         }
@@ -1644,6 +1661,8 @@ impl RemoteConnectionOptions {
             RemoteConnectionOptions::Ssh(opts) => opts.host.to_string(),
             RemoteConnectionOptions::Wsl(opts) => opts.distro_name.clone(),
             RemoteConnectionOptions::Docker(opts) => opts.name.clone(),
+            #[cfg(target_family = "wasm")]
+            RemoteConnectionOptions::Web(opts) => opts.url.clone(),
             #[cfg(any(test, feature = "test-support"))]
             RemoteConnectionOptions::Mock(opts) => format!("mock-{}", opts.id),
         }

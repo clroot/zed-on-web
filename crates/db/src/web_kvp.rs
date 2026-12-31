@@ -1,10 +1,8 @@
 //! Provides the interface of the native `kvp` module on top of memory.
 
-use crate::{
-    sqlez::{domain::Domain, thread_safe_connection::ThreadSafeConnection},
-    write_and_log,
-};
+use crate::write_and_log;
 use gpui::App;
+use sqlez::{domain::Domain, thread_safe_connection::ThreadSafeConnection};
 use std::sync::LazyLock;
 use util::ResultExt as _;
 
@@ -47,16 +45,16 @@ pub trait Dismissable {
 
 impl KeyValueStore {
     pub fn read_kvp(&self, key: &str) -> anyhow::Result<Option<String>> {
-        Ok(self.0.read(None, key))
+        Ok(self.0.read_value(None, key))
     }
 
     pub async fn write_kvp(&self, key: String, value: String) -> anyhow::Result<()> {
-        self.0.insert(None, key, value);
+        self.0.insert_value(None, key, value);
         Ok(())
     }
 
     pub async fn delete_kvp(&self, key: String) -> anyhow::Result<()> {
-        self.0.remove(None, &key);
+        self.0.remove_value(None, &key);
         Ok(())
     }
 
@@ -75,16 +73,16 @@ pub struct ScopedKeyValueStore<'a> {
 
 impl ScopedKeyValueStore<'_> {
     pub fn read(&self, key: &str) -> anyhow::Result<Option<String>> {
-        Ok(self.store.0.read(Some(self.namespace), key))
+        Ok(self.store.0.read_value(Some(self.namespace), key))
     }
 
     pub async fn write(&self, key: String, value: String) -> anyhow::Result<()> {
-        self.store.0.insert(Some(self.namespace), key, value);
+        self.store.0.insert_value(Some(self.namespace), key, value);
         Ok(())
     }
 
     pub async fn delete(&self, key: String) -> anyhow::Result<()> {
-        self.store.0.remove(Some(self.namespace), &key);
+        self.store.0.remove_value(Some(self.namespace), &key);
         Ok(())
     }
 
@@ -105,16 +103,16 @@ impl GlobalKeyValueStore {
     }
 
     pub fn read_kvp(&self, key: &str) -> anyhow::Result<Option<String>> {
-        Ok(self.0.read(None, key))
+        Ok(self.0.read_value(None, key))
     }
 
     pub async fn write_kvp(&self, key: String, value: String) -> anyhow::Result<()> {
-        self.0.insert(None, key, value);
+        self.0.insert_value(None, key, value);
         Ok(())
     }
 
     pub async fn delete_kvp(&self, key: String) -> anyhow::Result<()> {
-        self.0.remove(None, &key);
+        self.0.remove_value(None, &key);
         Ok(())
     }
 }

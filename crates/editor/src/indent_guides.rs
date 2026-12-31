@@ -7,7 +7,7 @@ use multi_buffer::{IndentGuide, MultiBufferRow, ToPoint};
 use text::{LineIndent, Point};
 use util::ResultExt;
 
-use crate::{DisplaySnapshot, Editor};
+use crate::{DisplaySnapshot, Editor, display_map::run_with_timeout};
 
 struct ActiveIndentedRange {
     row_range: Range<MultiBufferRow>,
@@ -98,13 +98,10 @@ impl Editor {
 
             let snapshot = snapshot.clone();
 
-            let task = cx.background_spawn(resolve_indented_range(snapshot, cursor_row));
+            let task = resolve_indented_range(snapshot, cursor_row);
 
             // Try to resolve the indent in a short amount of time, otherwise move it to a background task.
-            match cx
-                .foreground_executor()
-                .block_with_timeout(Duration::from_micros(200), task)
-            {
+            match run_with_timeout(Duration::from_micros(200), task, cx) {
                 Ok(result) => state.active_indent_range = result,
                 Err(future) => {
                     state.pending_refresh = Some(cx.spawn_in(window, async move |editor, cx| {

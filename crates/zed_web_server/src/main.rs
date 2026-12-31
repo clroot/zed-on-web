@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, ensure};
 use axum::{
     Json, Router,
     extract::{
-        State,
+        Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderName, HeaderValue, StatusCode},
@@ -21,7 +21,7 @@ use axum::{
     routing::get,
 };
 use clap::Parser;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
 use tower_http::{
     services::{ServeDir, ServeFile},
@@ -29,7 +29,7 @@ use tower_http::{
 };
 
 use authentication::Authentication;
-use remote_server::RemoteServer;
+use remote_server::{RemoteServer, SessionRequest};
 use rpc_bridge::RpcBridge;
 
 /// Large enough for replacing the contents of any file that is practical to edit.
@@ -71,6 +71,16 @@ struct Configuration {
     workspace_path: Option<String>,
     rpc_available: bool,
     auth_required: bool,
+    os: &'static str,
+    arch: &'static str,
+}
+
+/// Without a session, clients share the remote server's state.
+#[derive(Deserialize)]
+struct RpcParameters {
+    session: Option<String>,
+    #[serde(default)]
+    resume: bool,
 }
 
 #[tokio::main]
@@ -121,6 +131,8 @@ async fn main() -> Result<()> {
             workspace_path,
             rpc_available: rpc_bridge.is_some(),
             auth_required: authentication.is_required(),
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
         }),
         rpc_bridge: rpc_bridge.clone(),
     };
@@ -216,8 +228,14 @@ async fn configuration(State(state): State<AppState>) -> Response {
 
 async fn upgrade_rpc_websocket(
     State(state): State<AppState>,
+    Query(parameters): Query<RpcParameters>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
+    let session = match parameters.session {
+        Some(id) if parameters.resume => SessionRequest::Resume(id),
+        Some(id) => SessionRequest::New(id),
+        None => SessionRequest::Shared,
+    };
     let Some(rpc_bridge) = state.rpc_bridge else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -228,7 +246,7 @@ async fn upgrade_rpc_websocket(
     upgrade
         .max_message_size(MAXIMUM_RPC_MESSAGE_SIZE)
         .max_frame_size(MAXIMUM_RPC_MESSAGE_SIZE)
-        .on_upgrade(|socket| async move { rpc_bridge.serve(socket).await })
+        .on_upgrade(|socket| async move { rpc_bridge.serve(socket, session).await })
 }
 
 async fn upgrade_echo_websocket(upgrade: WebSocketUpgrade) -> Response {

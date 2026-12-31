@@ -14,24 +14,51 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-futures.workspace = true
+editor.workspace = true
+file_icons.workspace = true
 gpui.workspace = true
+language.workspace = true
 log.workspace = true
-proto.workspace = true
+project.workspace = true
+remote.workspace = true
+theme.workspace = true
+theme_settings.workspace = true
+ui.workspace = true
 unicode-segmentation.workspace = true
-web_transport = { path = "../web_transport" }
+util.workspace = true
+workspace.workspace = true
+worktree.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+askpass.workspace = true
+assets.workspace = true
+client.workspace = true
+db.workspace = true
+extension.workspace = true
+fs.workspace = true
+futures.workspace = true
+git.workspace = true
+git_hosting_providers.workspace = true
+grammars = { workspace = true, features = ["load-grammars"] }
 # Only the web entry point needs a platform. Depending on it everywhere would make host checks
 # build the native renderer, which on macOS requires the Metal toolchain.
 gpui_platform.workspace = true
 # Keep `rev` in sync with the `gpui` entries in the workspace manifest.
 gpui_platform_web = { git = "https://github.com/zed-industries/gpui", rev = "ae352876787d0f3ec39592b7ba8fc6186eb4700e", default-features = false }
 js-sys.workspace = true
+lsp.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+session.workspace = true
+settings.workspace = true
+semver.workspace = true
+release_channel.workspace = true
+# Browsers can't read the assets from the checkout, which debug builds do otherwise.
+util = { workspace = true, features = ["debug-embed"] }
+uuid.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures = "0.4"
+web_transport.workspace = true
 web-sys = { workspace = true, features = [
     "BinaryType",
     "CloseEvent",
@@ -41,6 +68,7 @@ web-sys = { workspace = true, features = [
     "Event",
     "Location",
     "MessageEvent",
+    "Navigator",
     "Response",
     "WebSocket",
     "Window",
@@ -48,4 +76,10 @@ web-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+settings = { workspace = true, features = ["test-support"] }
+text.workspace = true

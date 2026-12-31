@@ -26,7 +26,10 @@ use tokio::{
     process::{Child, Command},
     task::{JoinHandle, LocalSet},
 };
-use web_transport::{Attachment, CLOSE_CODE_REPLACED, IncomingMessage, RemoteBuffer, RpcSession};
+use web_transport::{
+    Attachment, CLOSE_CODE_REPLACED, CLOSE_CODE_SESSION_LOST, IncomingMessage, RemoteBuffer,
+    RpcSession,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const TOKEN: &str = "test-token";
@@ -185,7 +188,16 @@ impl TestServer {
         session: &RpcSession,
         headers: &[(&'static str, &str)],
     ) -> Result<(Attachment, JoinHandle<Result<Option<u16>>>)> {
-        let mut socket = self.open_websocket("/ws/rpc", headers).await?;
+        self.attach_to("/ws/rpc", session, headers).await
+    }
+
+    async fn attach_to(
+        &self,
+        path: &str,
+        session: &RpcSession,
+        headers: &[(&'static str, &str)],
+    ) -> Result<(Attachment, JoinHandle<Result<Option<u16>>>)> {
+        let mut socket = self.open_websocket(path, headers).await?;
         let (outgoing_sender, mut outgoing) = mpsc::unbounded();
         let attachment = session.attach(outgoing_sender);
         let connection = tokio::task::spawn_local({
@@ -472,6 +484,58 @@ async fn test_remote_server_is_restarted_after_it_exits() -> Result<()> {
 }
 
 #[tokio::test]
+async fn test_identified_sessions_have_their_own_state() -> Result<()> {
+    LocalSet::new()
+        .run_until(async {
+            let server = TestServer::start(&[]).await?;
+            let session = RpcSession::new(1000);
+            let mut messages = session.subscribe();
+            let (_, connection) = server
+                .attach_to("/ws/rpc?session=first", &session, &[])
+                .await?;
+            let worktree_id = add_worktree(&session, server.workspace_path()?).await?;
+            wait_for_entry(&mut messages, worktree_id, FILE_NAME).await?;
+
+            session.detach();
+            with_timeout("closing the socket", async { connection.await? }).await?;
+            let resume_first = "/ws/rpc?session=first&resume=true";
+            let (attachment, connection) = server.attach_to(resume_first, &session, &[]).await?;
+            assert_eq!(attachment, Attachment::Resumed);
+            open_buffer(&session, &mut messages, worktree_id, FILE_NAME).await?;
+
+            // A new page finds none of the state of the first one, and ends its session.
+            let other_session = RpcSession::new(2000);
+            server
+                .attach_to("/ws/rpc?session=second", &other_session, &[])
+                .await?;
+            let close_code = with_timeout("being replaced", async { connection.await? }).await?;
+            assert_eq!(close_code, Some(CLOSE_CODE_REPLACED));
+            let request = other_session.request(proto::OpenBufferByPath {
+                project_id: REMOTE_SERVER_PROJECT_ID,
+                worktree_id,
+                path: FILE_NAME.into(),
+            });
+            assert!(
+                with_timeout("opening a file of the first session", request)
+                    .await
+                    .is_err()
+            );
+
+            let mut socket = server.open_websocket(resume_first, &[]).await?;
+            let message = with_timeout("being refused", async {
+                Ok(socket.next().await.context("the socket closed")??)
+            })
+            .await?;
+            let Message::Close(Some(frame)) = message else {
+                bail!("expected a close frame, but got {message:?}");
+            };
+            assert_eq!(u16::from(frame.code), CLOSE_CODE_SESSION_LOST);
+            server.stop().await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn test_requests_need_token_and_same_origin() -> Result<()> {
     let server = TestServer::start(&["--auth-token", TOKEN]).await?;
 
@@ -516,6 +580,8 @@ async fn test_requests_need_token_and_same_origin() -> Result<()> {
             "workspace_path": server.workspace_path()?,
             "rpc_available": true,
             "auth_required": true,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
         })
     );
 

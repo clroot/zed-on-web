@@ -3,6 +3,7 @@ use super::{
     dimensions::RowDelta,
     fold_map::{Chunk, ChunkRendererId, FoldRows},
     invisibles::{is_invisible, is_standalone_grapheme, replacement},
+    run_computation, run_with_timeout,
     tab_map::{self, TabEdit, TabPoint, TabSnapshot},
 };
 
@@ -308,7 +309,7 @@ impl WrapMap {
             }];
 
             if total_rows < WRAP_YIELD_ROW_INTERVAL {
-                let edits = gpui::block_on(new_snapshot.update(
+                let edits = run_computation(new_snapshot.update(
                     tab_snapshot.clone(),
                     &tab_edits,
                     wrap_width,
@@ -320,7 +321,7 @@ impl WrapMap {
                 self.edits_since_sync = self.edits_since_sync.compose(&edits);
             } else {
                 let indent_adjustment = self.indent_adjustment(tab_snapshot.tab_size);
-                let task = cx.background_spawn(async move {
+                let task = async move {
                     let edits = new_snapshot
                         .update(
                             tab_snapshot,
@@ -332,12 +333,9 @@ impl WrapMap {
                         )
                         .await;
                     (new_snapshot, edits)
-                });
+                };
 
-                match cx
-                    .foreground_executor()
-                    .block_with_timeout(Duration::from_millis(5), task)
-                {
+                match run_with_timeout(Duration::from_millis(5), task, cx) {
                     Ok((snapshot, edits)) => {
                         self.snapshot = snapshot;
                         self.edits_since_sync = self.edits_since_sync.compose(&edits);
@@ -417,7 +415,7 @@ impl WrapMap {
                 let mut wrap_edits = Patch::default();
                 for (tab_snapshot, tab_edits) in pending_edits {
                     let indent_adjustment = self.indent_adjustment(tab_snapshot.tab_size);
-                    let edits = gpui::block_on(snapshot.update(
+                    let edits = run_computation(snapshot.update(
                         tab_snapshot,
                         &tab_edits,
                         wrap_width,
@@ -431,7 +429,7 @@ impl WrapMap {
                 self.edits_since_sync = self.edits_since_sync.compose(&wrap_edits);
             } else {
                 let soft_wrap_indent = self.soft_wrap_indent;
-                let update_task = cx.background_spawn(async move {
+                let update_task = async move {
                     let mut edits = Patch::default();
                     for (tab_snapshot, tab_edits) in pending_edits {
                         let indent_adjustment =
@@ -449,12 +447,9 @@ impl WrapMap {
                         edits = edits.compose(&wrap_edits);
                     }
                     (snapshot, edits)
-                });
+                };
 
-                match cx
-                    .foreground_executor()
-                    .block_with_timeout(Duration::from_millis(1), update_task)
-                {
+                match run_with_timeout(Duration::from_millis(1), update_task, cx) {
                     Ok((snapshot, output_edits)) => {
                         self.snapshot = snapshot;
                         self.edits_since_sync = self.edits_since_sync.compose(&output_edits);

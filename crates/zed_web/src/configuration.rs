@@ -4,10 +4,14 @@ use wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 /// What `zed_web_server` reports about itself.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Configuration {
     pub workspace_path: Option<String>,
     pub rpc_available: bool,
+    /// The server's operating system, as named by [`std::env::consts::OS`].
+    pub os: String,
+    /// The server's architecture, as named by [`std::env::consts::ARCH`].
+    pub arch: String,
 }
 
 impl Configuration {

@@ -15,6 +15,7 @@ use project::{
 use rpc::proto;
 use text::ToPointUtf16;
 use url::Url;
+use util::paths::{PathStyle, UrlExt as _};
 
 use crate::{
     CancelFlycheck, ClearFlycheck, Editor, ExpandMacroRecursively, GoToParentModule,
@@ -307,7 +308,7 @@ pub fn open_docs(editor: &mut Editor, _: &OpenDocs, window: &mut Window, cx: &mu
         let url = if let Some(local_url) = docs_urls.local
             && let Ok(url) = Url::parse(&local_url)
             && url.scheme() == "file"
-            && let Ok(path) = url.to_file_path()
+            && let Ok(path) = url.to_file_path_ext(PathStyle::local())
             && cx
                 .background_spawn(async move { fs::metadata(path).is_ok() })
                 .await

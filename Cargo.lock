@@ -4720,12 +4720,10 @@ name = "db"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "collections",
  "gpui",
  "indoc",
  "inventory",
  "log",
- "parking_lot",
  "paths",
  "release_channel",
  "sqlez",
@@ -5564,6 +5562,7 @@ dependencies = [
  "util",
  "uuid",
  "vim_mode_setting",
+ "web-time",
  "workspace",
  "zed_actions",
  "zlog",
@@ -15755,6 +15754,7 @@ dependencies = [
  "util",
  "uuid",
  "web-time",
+ "web_transport",
  "which",
 ]
 
@@ -18901,6 +18901,7 @@ dependencies = [
  "syntax_theme",
  "thiserror 2.0.21",
  "uuid",
+ "web-time",
 ]
 
 [[package]]
@@ -20298,6 +20299,7 @@ dependencies = [
  "url",
  "util_macros",
  "walkdir",
+ "web-time",
  "web_smol",
  "which",
  "windows 0.62.2",
@@ -22761,6 +22763,7 @@ dependencies = [
  "url",
  "util",
  "uuid",
+ "web-time",
  "zed_actions",
  "zlog",
 ]
@@ -23653,20 +23656,46 @@ name = "zed_web"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "askpass",
+ "assets",
+ "client",
+ "db",
+ "editor",
+ "extension",
+ "file_icons",
+ "fs",
  "futures 0.3.34",
+ "git",
+ "git_hosting_providers",
  "gpui",
  "gpui_platform",
  "gpui_platform_web",
+ "grammars",
  "js-sys",
+ "language",
  "log",
- "proto",
+ "lsp",
+ "project",
+ "release_channel",
+ "remote",
+ "semver",
  "serde",
  "serde_json",
+ "session",
+ "settings",
+ "text",
+ "theme",
+ "theme_settings",
+ "ui",
  "unicode-segmentation",
+ "util",
+ "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
  "web_transport",
+ "workspace",
+ "worktree",
 ]
 
 [[package]]
@@ -23886,6 +23915,7 @@ dependencies = [
  "collections",
  "log",
  "tempfile",
+ "web-time",
 ]
 
 [[package]]

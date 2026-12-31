@@ -2022,11 +2022,8 @@ impl Buffer {
 
     fn request_autoindent(&mut self, cx: &mut Context<Self>, block_budget: Option<Duration>) {
         if let Some(indent_sizes) = self.compute_autoindents() {
+            #[cfg(not(target_family = "wasm"))]
             let indent_sizes = cx.background_spawn(indent_sizes);
-            // Browsers cannot block their only thread to wait for the background.
-            #[cfg(target_family = "wasm")]
-            let block_budget = block_budget.and(None::<Duration>);
-            #[cfg_attr(target_family = "wasm", allow(unused_variables))]
             let Some(block_budget) = block_budget else {
                 self.pending_autoindent = Some(cx.spawn(async move |this, cx| {
                     let indent_sizes = indent_sizes.await;
@@ -2038,10 +2035,12 @@ impl Buffer {
                 return;
             };
             #[cfg(not(target_family = "wasm"))]
-            match cx
+            let result = cx
                 .foreground_executor()
-                .block_with_timeout(block_budget, indent_sizes)
-            {
+                .block_with_timeout(block_budget, indent_sizes);
+            #[cfg(target_family = "wasm")]
+            let result = util::web_executor::run_with_timeout(block_budget, indent_sizes);
+            match result {
                 Ok(indent_sizes) => self.apply_autoindents(indent_sizes, cx),
                 Err(indent_sizes) => {
                     self.pending_autoindent = Some(cx.spawn(async move |this, cx| {

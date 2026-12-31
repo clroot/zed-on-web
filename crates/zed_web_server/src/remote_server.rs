@@ -26,6 +26,28 @@ pub struct RemoteServer {
 struct RemoteServerProcess {
     child: Child,
     runtime_dir: TempDir,
+    /// The session that this process holds the state of, once there is one.
+    session: ProcessSession,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProcessSession {
+    /// Nothing has connected yet.
+    Unused,
+    /// Clients that don't identify themselves have connected.
+    Shared,
+    Exclusive(String),
+}
+
+/// The state that a client expects to find on the remote server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionRequest {
+    /// Whatever state there is. The client synchronizes with it on its own.
+    Shared,
+    /// None, because the client has just started.
+    New(String),
+    /// The state of its earlier connections.
+    Resume(String),
 }
 
 pub struct RemoteServerStreams {
@@ -44,44 +66,65 @@ impl RemoteServer {
     }
 
     /// Opens a connection. The server handles one at a time, so the previous one must be closed.
-    pub async fn connect(&self) -> Result<RemoteServerStreams> {
+    /// Returns `None` if the session to resume is gone.
+    pub async fn connect(&self, request: SessionRequest) -> Result<Option<RemoteServerStreams>> {
         let mut process = self.process.lock().await;
         // The server exits on its own after ten minutes without a connection.
         let is_running = match process.as_mut() {
             Some(process) => process.child.try_wait()?.is_none(),
             None => false,
         };
-        if !is_running {
-            log::info!("remote-server is not running; starting it again");
-            *process = None;
+        let current_session = process
+            .as_ref()
+            .filter(|_| is_running)
+            .map(|process| &process.session);
+        let (session, needs_restart) = match request {
+            SessionRequest::Shared => (ProcessSession::Shared, current_session.is_none()),
+            SessionRequest::New(id) => (
+                ProcessSession::Exclusive(id),
+                current_session != Some(&ProcessSession::Unused),
+            ),
+            SessionRequest::Resume(id) => {
+                let session = ProcessSession::Exclusive(id);
+                if current_session != Some(&session) {
+                    return Ok(None);
+                }
+                (session, false)
+            }
+        };
+        if needs_restart {
+            log::info!("starting remote-server again");
+            if let Some(process) = process.take() {
+                process.stop().await?;
+            }
             *process = Some(RemoteServerProcess::spawn(&self.binary).await?);
         }
-        process
-            .as_ref()
-            .context("remote-server is not running")?
-            .connect()
-            .await
+        let process = process.as_mut().context("remote-server is not running")?;
+        process.session = session;
+        process.connect().await.map(Some)
     }
 
     pub async fn stop(&self) -> Result<()> {
-        let Some(mut process) = self.process.lock().await.take() else {
-            return Ok(());
-        };
-        if process.child.try_wait()?.is_none() {
-            process
-                .child
-                .kill()
-                .await
-                .context("failed to stop remote-server")?;
+        match self.process.lock().await.take() {
+            Some(process) => process.stop().await,
+            None => Ok(()),
         }
-        process
-            .runtime_dir
-            .close()
-            .context("failed to remove the runtime directory of remote-server")
     }
 }
 
 impl RemoteServerProcess {
+    async fn stop(mut self) -> Result<()> {
+        if self.child.try_wait()?.is_none() {
+            self.child
+                .kill()
+                .await
+                .context("failed to stop remote-server")?;
+        }
+        self.runtime_dir
+            .close()
+            .context("failed to remove the runtime directory of remote-server")
+    }
+
     async fn spawn(binary: &Path) -> Result<Self> {
         // Unlike the directory's parent, which other users may share, it is only accessible to
         // the current user.
@@ -134,7 +177,11 @@ impl RemoteServerProcess {
             binary.display(),
             runtime_dir.path().display()
         );
-        Ok(Self { child, runtime_dir })
+        Ok(Self {
+            child,
+            runtime_dir,
+            session: ProcessSession::Unused,
+        })
     }
 
     async fn connect(&self) -> Result<RemoteServerStreams> {

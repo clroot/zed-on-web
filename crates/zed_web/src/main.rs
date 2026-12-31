@@ -2,7 +2,9 @@
 
 #[cfg(target_family = "wasm")]
 mod app_view;
-#[cfg(any(test, target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
+mod application_state;
+#[cfg(target_family = "wasm")]
 mod components;
 #[cfg(target_family = "wasm")]
 mod configuration;
@@ -10,6 +12,8 @@ mod configuration;
 mod echo_connection;
 #[cfg(any(test, target_family = "wasm"))]
 mod file_tree;
+#[cfg(target_family = "wasm")]
+mod remote_project;
 #[cfg(any(test, target_family = "wasm"))]
 mod text_input;
 #[cfg(target_family = "wasm")]
@@ -20,9 +24,10 @@ mod workspace_view;
 #[cfg(target_family = "wasm")]
 use {
     app_view::AppView,
+    assets::Assets,
     gpui::{App, AppContext as _, Application, WindowOptions},
     gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform},
-    std::{borrow::Cow, rc::Rc},
+    std::rc::Rc,
     wasm_bindgen::prelude::*,
 };
 
@@ -37,42 +42,34 @@ pub fn start() {
         WebBackendPreference::Auto,
         CanvasFontFallback::EmojiAndCjk,
     );
-    Application::with_platform(Rc::new(platform)).run(|cx: &mut App| {
-        // The web platform starts with an empty font database.
-        let fonts = vec![
-            Cow::Borrowed(
-                include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf")
-                    .as_slice(),
-            ),
-            Cow::Borrowed(
-                include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf").as_slice(),
-            ),
-        ];
-        if let Err(error) = cx.text_system().add_fonts(fonts) {
-            show_startup_error(&format!("Could not load fonts: {error:#}"));
-            return;
-        }
-
-        text_input::bind_keys(cx);
-        validation_view::bind_keys(cx);
-        workspace_view::bind_keys(cx);
-
-        let window = cx.open_window(WindowOptions::default(), |window, cx| {
-            cx.new(|cx| AppView::new(window, cx))
-        });
-        cx.spawn(async move |cx| match window.await {
-            Ok(_) => {
-                if let Some(status) = status_element() {
-                    status.remove();
+    Application::with_platform(Rc::new(platform))
+        .with_assets(Assets)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let result = async {
+                    let app_state = application_state::initialize(cx).await?;
+                    cx.update(|cx| {
+                        cx.open_window(WindowOptions::default(), |window, cx| {
+                            cx.new(|cx| AppView::new(app_state, window, cx))
+                        })
+                    })
+                    .await
                 }
-                cx.update(|cx| cx.activate(true));
-            }
-            Err(error) => {
-                show_startup_error(&format!("Could not open the GPUI window: {error:#}"));
-            }
-        })
-        .detach();
-    });
+                .await;
+                match result {
+                    Ok(_) => {
+                        if let Some(status) = status_element() {
+                            status.remove();
+                        }
+                        cx.update(|cx| cx.activate(true));
+                    }
+                    Err(error) => {
+                        show_startup_error(&format!("Could not start zed-on-web: {error:#}"));
+                    }
+                }
+            })
+            .detach();
+        });
 }
 
 #[cfg(target_family = "wasm")]

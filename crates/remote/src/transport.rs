@@ -19,6 +19,8 @@ pub mod docker;
 #[cfg(any(test, feature = "test-support"))]
 pub mod mock;
 pub mod ssh;
+#[cfg(target_family = "wasm")]
+pub mod web;
 pub mod wsl;
 
 /// Parses the output of `uname -sm` to determine the remote platform.
