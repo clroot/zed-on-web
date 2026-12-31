@@ -1,4 +1,4 @@
-use std::{any::TypeId, sync::Arc};
+use std::{any::TypeId, sync::Arc, time::Duration};
 
 use acp_tools::AcpToolsToolbarItemView;
 use agent_ui::{Agent, AgentDiffToolbar, AgentPanel};
@@ -31,13 +31,19 @@ use workspace::{
 };
 
 use crate::{
+    browser,
     configuration::Configuration,
     open_files::OpenFiles,
-    remote_project,
-    status_items::{BranchStatus, ConnectionBanner, ConnectionStatus, RestrictedModeStatus},
+    project_picker::{OpenProject, ProjectPicker},
+    projects, remote_project,
+    status_items::{
+        BranchStatus, ConnectionBanner, ConnectionStatus, ProjectStatus, RestrictedModeStatus,
+    },
     terminal_keybar::{TerminalKeybar, TerminalKeybarButton},
     validation_view::ValidationView,
 };
+
+const DETACH_TIMEOUT: Duration = Duration::from_secs(1);
 
 actions!(
     zed_web,
@@ -53,8 +59,6 @@ pub fn init(cx: &mut App) {
     CommandPaletteFilter::update_global(cx, |filter, _| {
         filter.hide_action_types(&[
             TypeId::of::<CloseWindow>(),
-            TypeId::of::<NewWindow>(),
-            TypeId::of::<Open>(),
             TypeId::of::<workspace::OpenFiles>(),
             TypeId::of::<Reload>(),
         ]);
@@ -78,11 +82,18 @@ pub fn init(cx: &mut App) {
         // The default handlers of these need further windows and the system's file dialogs.
         workspace
             .register_action(|workspace, _: &NewWindow, _, cx| {
-                explain_single_project(workspace, cx)
+                if let Err(error) = browser::open_tab("/") {
+                    workspace.show_error(format!("{error:#}"), cx);
+                }
             })
-            .register_action(|workspace, _: &Open, _, cx| explain_single_project(workspace, cx))
+            .register_action(|workspace, _: &Open, window, cx| {
+                ProjectPicker::toggle(workspace, window, cx)
+            })
+            .register_action(|workspace, _: &OpenProject, window, cx| {
+                ProjectPicker::toggle(workspace, window, cx)
+            })
             .register_action(|workspace, _: &workspace::OpenFiles, _, cx| {
-                explain_single_project(workspace, cx)
+                workspace.show_error("Browsers can only open folders of the server", cx)
             })
             // The registry changes the settings in the browser, but the agents run on the server.
             .register_action(|workspace, _: &zed_actions::AcpRegistry, _, cx| {
@@ -107,13 +118,6 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-fn explain_single_project(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-    workspace.show_error(
-        "Browsers can only open the project that zed_web_server was started with",
-        cx,
-    );
-}
-
 fn explain_agent_configuration(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     workspace.show_error(
         "Agents run on the server. Add them to `agent_servers` in the settings file of Zed there, \
@@ -131,6 +135,7 @@ fn initialize_status_bar(
     let diagnostic_summary =
         cx.new(|cx| diagnostics::items::DiagnosticIndicator::new(workspace, cx));
     let active_file_name = cx.new(|_| workspace::active_file_name::ActiveFileName::new());
+    let project_status = cx.new(|_| ProjectStatus);
     let branch_status = cx.new(|cx| BranchStatus::new(workspace, cx));
     let git_blame_status = cx.new(|_| GitBlameStatus::default());
     let merge_conflict_indicator = cx.new(|cx| MergeConflictIndicator::new(workspace, cx));
@@ -146,6 +151,7 @@ fn initialize_status_bar(
     workspace.status_bar().update(cx, |status_bar, cx| {
         status_bar.add_left_item(search_button, window, cx);
         status_bar.add_left_item(diagnostic_summary, window, cx);
+        status_bar.add_left_item(project_status, window, cx);
         status_bar.add_left_item(branch_status, window, cx);
         status_bar.add_left_item(active_file_name, window, cx);
         status_bar.add_left_item(git_blame_status, window, cx);
@@ -320,12 +326,28 @@ fn select_external_agent(
     true
 }
 
-/// Shows the terminals that were left running when the page was closed or lost its session.
+/// Shows the project's terminals that were left running when the page was closed or lost its session.
 async fn restore_terminals(
     workspace: &WeakEntity<Workspace>,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    let ptys = web_transport::list_ptys().await?;
+    let Some(project_path) =
+        cx.update(|_, cx| projects::current_project(cx).map(str::to_string))?
+    else {
+        return Ok(());
+    };
+    let list_ptys = async || {
+        let mut ptys = web_transport::list_ptys().await?;
+        ptys.retain(|pty| projects::is_inside(&pty.cwd, &project_path));
+        anyhow::Ok(ptys)
+    };
+    let mut ptys = list_ptys().await?;
+    if ptys.iter().any(|pty| pty.is_attached) {
+        // Either another tab shows them, or the server has yet to notice that this one was reloaded.
+        web_transport::wait(DETACH_TIMEOUT).await;
+        ptys = list_ptys().await?;
+    }
+    ptys.retain(|pty| !pty.is_attached);
     if ptys.is_empty() {
         return Ok(());
     }
@@ -384,10 +406,8 @@ pub fn build(
 pub async fn reopen(workspace: &WeakEntity<Workspace>, cx: &mut AsyncWindowContext) -> Result<()> {
     let app_state = workspace.read_with(cx, |workspace, _| workspace.app_state().clone())?;
     let configuration = Configuration::fetch().await?;
-    let path = configuration
-        .available_workspace()
-        .context("the server has no workspace anymore")?;
-    let project = remote_project::open(&configuration, path, &app_state, cx).await?;
+    let path = cx.update(|_, cx| projects::current_project(cx).map(str::to_string))?;
+    let project = remote_project::open(&configuration, path.as_deref(), &app_state, cx).await?;
     // Captured as late as possible, because the editors stay usable in the meantime.
     let open_files = workspace.read_with(cx, OpenFiles::capture)?;
     workspace.update(cx, |workspace, cx| detach_terminals(workspace, cx))?;

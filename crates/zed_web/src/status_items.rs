@@ -8,7 +8,7 @@ use ui::{Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{HideStatusItem, ItemHandle, StatusItemView, ToggleWorktreeSecurity, Workspace};
 
-use crate::web_workspace;
+use crate::{project_picker::OpenProject, projects, web_workspace};
 
 /// Shows the connection to the server, and reconnects.
 pub struct ConnectionStatus {
@@ -181,6 +181,26 @@ impl Render for ConnectionBanner {
     }
 }
 
+/// Shows which project is open, and leads to the others. The desktop app has this in its title bar.
+pub struct ProjectStatus;
+
+impl Render for ProjectStatus {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let path = projects::current_project(cx);
+        let label = path.map_or("Open Project", projects::project_name);
+        let tooltip = path.map_or("Choose a folder on the server", |path| path);
+        Button::new("project-status", label.to_string())
+            .label_size(LabelSize::Small)
+            .start_icon(
+                Icon::new(IconName::Folder)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .tooltip(Tooltip::for_action_title(tooltip.to_string(), &OpenProject))
+            .on_click(|_, window, cx| window.dispatch_action(OpenProject.boxed_clone(), cx))
+    }
+}
+
 /// Shows the branch of the active repository. The desktop app has this in its title bar.
 pub struct BranchStatus {
     project: Entity<Project>,
@@ -281,4 +301,9 @@ macro_rules! impl_status_item {
     )*};
 }
 
-impl_status_item!(ConnectionStatus, BranchStatus, RestrictedModeStatus);
+impl_status_item!(
+    ConnectionStatus,
+    ProjectStatus,
+    BranchStatus,
+    RestrictedModeStatus
+);

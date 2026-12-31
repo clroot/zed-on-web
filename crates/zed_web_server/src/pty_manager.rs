@@ -3,7 +3,6 @@ use std::{
     fs::File,
     io::{ErrorKind, Read as _, Write as _},
     os::fd::AsRawFd as _,
-    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -12,7 +11,7 @@ use alacritty_terminal::{
     event::{OnResize as _, WindowSize},
     tty::{self, ChildEvent, EventedPty as _, Pty},
 };
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result};
 use tokio::{
     io::unix::AsyncFd,
     signal::unix::{SignalKind, signal},
@@ -21,6 +20,8 @@ use tokio::{
     time::{Instant, MissedTickBehavior},
 };
 use web_transport::{PTY_SCROLLBACK_CAPACITY, PtyCommand, PtyDescription, PtySize};
+
+use crate::directory_access::DirectoryAccess;
 
 const READ_BUFFER_SIZE: usize = 16 * 1024;
 /// How far to look for the start of a line when the oldest output is gone.
@@ -33,7 +34,7 @@ const EXITED_PTY_LIFETIME: Duration = Duration::from_secs(10 * 60);
 
 /// Runs terminals that outlive the connections to them.
 pub struct PtyManager {
-    default_directory: PathBuf,
+    directory_access: Arc<DirectoryAccess>,
     ptys: Arc<Mutex<HashMap<String, PtyHandle>>>,
 }
 
@@ -93,23 +94,17 @@ pub enum PtyUpdate {
 }
 
 impl PtyManager {
-    pub fn new(default_directory: PathBuf) -> Self {
+    pub fn new(directory_access: Arc<DirectoryAccess>) -> Self {
         Self {
-            default_directory,
+            directory_access,
             ptys: Arc::default(),
         }
     }
 
     pub async fn create(&self, command: PtyCommand, size: PtySize) -> Result<Arc<PtySession>> {
-        let directory = match command.cwd {
-            Some(directory) => PathBuf::from(directory),
-            None => self.default_directory.clone(),
-        };
-        ensure!(
-            directory.is_dir(),
-            "{} is not a directory",
-            directory.display()
-        );
+        let directory = self
+            .directory_access
+            .working_directory(command.cwd.as_deref())?;
         let mut environment = command.environment;
         if std::env::var_os("LANG").is_none() {
             environment
@@ -609,7 +604,9 @@ mod tests {
     }
 
     fn manager() -> PtyManager {
-        PtyManager::new(std::env::temp_dir())
+        let directory_access = DirectoryAccess::new(None, Some(&std::env::temp_dir()))
+            .expect("the temporary directory is accessible");
+        PtyManager::new(Arc::new(directory_access))
     }
 
     #[test]

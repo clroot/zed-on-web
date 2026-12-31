@@ -1,4 +1,4 @@
-use std::{borrow::Cow, time::Duration};
+use std::{borrow::Cow, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, Result};
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
@@ -9,11 +9,14 @@ use tokio::{
     sync::{Mutex, watch},
 };
 
-use crate::remote_server::{RemoteServer, RemoteServerStreams, SessionRequest};
+use crate::{
+    directory_access::DirectoryAccess,
+    remote_server::{RemoteServer, RemoteServerStreams, SessionRequest},
+};
 
 /// These tell the client not to reconnect by itself. Keep them in sync with `web_transport`.
 pub const CLOSE_CODE_REPLACED: u16 = 4001;
-const CLOSE_CODE_SESSION_LOST: u16 = 4002;
+pub const CLOSE_CODE_SESSION_LOST: u16 = 4002;
 pub const CLOSE_CODE_NORMAL: u16 = 1000;
 pub const CLOSE_CODE_INTERNAL_ERROR: u16 = 1011;
 /// The protocol limits close reasons to 123 bytes.
@@ -23,6 +26,7 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Connects one browser at a time to the remote server. The newest one wins.
 pub struct RpcBridge {
     remote_server: RemoteServer,
+    directory_access: Arc<DirectoryAccess>,
     newest_connection: watch::Sender<u64>,
     active_connection: Mutex<()>,
 }
@@ -34,12 +38,17 @@ enum Outcome {
 }
 
 impl RpcBridge {
-    pub fn new(remote_server: RemoteServer) -> Self {
+    pub fn new(remote_server: RemoteServer, directory_access: Arc<DirectoryAccess>) -> Self {
         Self {
             remote_server,
+            directory_access,
             newest_connection: watch::Sender::new(0),
             active_connection: Mutex::new(()),
         }
+    }
+
+    pub async fn is_running(&self) -> bool {
+        self.remote_server.is_running().await
     }
 
     pub async fn stop(&self) -> Result<()> {
@@ -96,7 +105,7 @@ impl RpcBridge {
                 result.context("the bridge has shut down")?;
                 Ok(Outcome::Replaced)
             }
-            result = forward(socket, streams) => result.map(|()| Outcome::Disconnected),
+            result = forward(socket, streams, &self.directory_access) => result.map(|()| Outcome::Disconnected),
         }
     }
 }
@@ -116,10 +125,14 @@ pub async fn close_socket(socket: &mut WebSocket, code: u16, mut reason: String)
 }
 
 /// Returns once the browser disconnects.
-async fn forward(socket: &mut WebSocket, streams: RemoteServerStreams) -> Result<()> {
+async fn forward(
+    socket: &mut WebSocket,
+    streams: RemoteServerStreams,
+    directory_access: &DirectoryAccess,
+) -> Result<()> {
     let (to_browser, from_browser) = socket.split();
     tokio::select! {
-        result = forward_to_server(from_browser, streams.stdin) => result,
+        result = forward_to_server(from_browser, streams.stdin, directory_access) => result,
         result = forward_to_browser(streams.stdout, to_browser) => result,
         never = forward_logs(streams.stderr) => match never {},
     }
@@ -128,10 +141,12 @@ async fn forward(socket: &mut WebSocket, streams: RemoteServerStreams) -> Result
 async fn forward_to_server(
     mut from_browser: impl Stream<Item = Result<Message, axum::Error>> + Unpin,
     mut stdin: UnixStream,
+    directory_access: &DirectoryAccess,
 ) -> Result<()> {
     while let Some(message) = from_browser.next().await {
         match message.context("failed to receive a message from the browser")? {
             Message::Binary(payload) => {
+                let payload = directory_access.restrict_message(payload)?;
                 let length =
                     u32::try_from(payload.len()).context("the browser's message is too long")?;
                 stdin

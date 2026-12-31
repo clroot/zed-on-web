@@ -15,10 +15,10 @@ use workspace::AppState;
 
 use crate::{configuration::Configuration, detected_agents};
 
-/// Starts a session on the server's `remote-server`, and opens its workspace.
+/// Starts a session on the server, and opens the project at `path`, or an empty one without it.
 pub async fn open(
     configuration: &Configuration,
-    workspace_path: &str,
+    path: Option<&str>,
     app_state: &AppState,
     cx: &mut AsyncApp,
 ) -> Result<Entity<Project>> {
@@ -60,11 +60,11 @@ pub async fn open(
     cx.update(|cx| {
         detected_agents::register(&project, configuration.detected_agents.clone(), cx);
     });
-    project
-        .update(cx, |project, cx| {
-            project.create_worktree(workspace_path, true, cx)
-        })
-        .await?;
+    if let Some(path) = path {
+        project
+            .update(cx, |project, cx| project.create_worktree(path, true, cx))
+            .await?;
+    }
     Ok(project)
 }
 

@@ -130,6 +130,7 @@ pub async fn require_trusted_host<B>(
 }
 
 /// Exchanges `/?token=<TOKEN>` for a session cookie, and removes the token from the address bar.
+/// The rest of the query, such as `folder`, stays.
 pub async fn sign_in_from_root<B>(
     State(authentication): State<Arc<Authentication>>,
     request: Request<B>,
@@ -139,11 +140,17 @@ pub async fn sign_in_from_root<B>(
         && request.uri().path() == "/"
         && let Some(token) = token_from_query(request.uri())
     {
+        let query = query_without_token(request.uri());
+        let location = if query.is_empty() {
+            "/".to_string()
+        } else {
+            format!("/?{query}")
+        };
         sign_in(
             &authentication,
             request.headers(),
             &token,
-            Redirect::to("/").into_response(),
+            Redirect::to(&location).into_response(),
         )
     } else {
         next.run(request).await
@@ -200,6 +207,15 @@ fn with_session_cookie(
 fn token_from_query(uri: &Uri) -> Option<String> {
     let Query(mut parameters) = Query::<HashMap<String, String>>::try_from_uri(uri).ok()?;
     parameters.remove("token")
+}
+
+fn query_without_token(uri: &Uri) -> String {
+    uri.query()
+        .unwrap_or_default()
+        .split('&')
+        .filter(|parameter| !parameter.is_empty() && !parameter.starts_with("token="))
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 fn host(headers: &HeaderMap) -> Option<&str> {

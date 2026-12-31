@@ -57,12 +57,25 @@ pub struct RemoteServerStreams {
 }
 
 impl RemoteServer {
-    pub async fn start(binary: PathBuf) -> Result<Self> {
-        let process = RemoteServerProcess::spawn(&binary).await?;
-        Ok(Self {
+    /// The process only starts with the first connection.
+    pub fn new(binary: PathBuf) -> Self {
+        Self {
             binary,
-            process: Mutex::new(Some(process)),
-        })
+            process: Mutex::new(None),
+        }
+    }
+
+    pub async fn is_running(&self) -> bool {
+        match self.process.lock().await.as_mut() {
+            Some(process) => match process.child.try_wait() {
+                Ok(status) => status.is_none(),
+                Err(error) => {
+                    log::warn!("failed to check on remote-server: {error}");
+                    false
+                }
+            },
+            None => false,
+        }
     }
 
     /// Opens a connection. The server handles one at a time, so the previous one must be closed.
@@ -93,8 +106,8 @@ impl RemoteServer {
             }
         };
         if needs_restart {
-            log::info!("starting remote-server again");
             if let Some(process) = process.take() {
+                log::info!("starting remote-server again");
                 process.stop().await?;
             }
             *process = Some(RemoteServerProcess::spawn(&self.binary).await?);

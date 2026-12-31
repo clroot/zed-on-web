@@ -1,4 +1,4 @@
-use std::{future::Future, path::PathBuf, process::Stdio, time::Duration};
+use std::{future::Future, process::Stdio, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use axum::extract::ws::{Message, WebSocket};
@@ -11,7 +11,10 @@ use tokio::{
 };
 use web_transport::{ProcessClientMessage, ProcessCommand, ProcessServerMessage};
 
-use crate::rpc_bridge::{CLOSE_CODE_INTERNAL_ERROR, CLOSE_CODE_NORMAL, close_socket};
+use crate::{
+    directory_access::DirectoryAccess,
+    rpc_bridge::{CLOSE_CODE_INTERNAL_ERROR, CLOSE_CODE_NORMAL, close_socket},
+};
 
 const READ_BUFFER_SIZE: usize = 64 * 1024;
 /// How many messages may wait for the browser before the process has to wait as well.
@@ -27,16 +30,16 @@ const TERMINATION_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Runs programs with plain pipes, such as agents. They end with the connection that started them.
 pub struct ProcessBridge {
-    default_directory: PathBuf,
+    directory_access: Arc<DirectoryAccess>,
     shutdown: watch::Sender<bool>,
     /// Every connection holds this for reading until its process has ended.
     active_processes: RwLock<()>,
 }
 
 impl ProcessBridge {
-    pub fn new(default_directory: PathBuf) -> Self {
+    pub fn new(directory_access: Arc<DirectoryAccess>) -> Self {
         Self {
-            default_directory,
+            directory_access,
             shutdown: watch::Sender::new(false),
             active_processes: RwLock::new(()),
         }
@@ -95,14 +98,9 @@ impl ProcessBridge {
     }
 
     fn spawn(&self, command: ProcessCommand) -> Result<Process> {
-        let directory = command
-            .cwd
-            .map_or_else(|| self.default_directory.clone(), PathBuf::from);
-        ensure!(
-            directory.is_dir(),
-            "{} is not a directory",
-            directory.display()
-        );
+        let directory = self
+            .directory_access
+            .working_directory(command.cwd.as_deref())?;
         let child = Command::new(&command.program)
             .args(command.arguments)
             .envs(command.environment)

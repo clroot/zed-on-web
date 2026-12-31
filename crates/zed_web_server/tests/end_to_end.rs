@@ -6,6 +6,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -49,14 +50,22 @@ async fn with_timeout<T>(description: &str, future: impl Future<Output = Result<
 struct TestServer {
     child: Child,
     host: String,
-    runtime_dir: PathBuf,
+    /// Where the `remote-server` processes that were started so far keep their sockets.
+    runtime_dirs: Arc<Mutex<Vec<PathBuf>>>,
     workspace: TempDir,
-    _home: TempDir,
+    home: TempDir,
 }
 
 impl TestServer {
     async fn start(extra_arguments: &[&str]) -> Result<Self> {
         let workspace = tempfile::tempdir()?;
+        let path = workspace.path().to_string_lossy().into_owned();
+        let arguments = [&["--workspace", &path], extra_arguments].concat();
+        Self::start_in(workspace, &arguments).await
+    }
+
+    /// `workspace` only becomes the default if the arguments say so.
+    async fn start_in(workspace: TempDir, arguments: &[&str]) -> Result<Self> {
         std::fs::write(workspace.path().join(FILE_NAME), FILE_CONTENT)?;
         std::fs::create_dir(workspace.path().join("source"))?;
         std::fs::write(workspace.path().join("source/main.rs"), "fn main() {}\n")?;
@@ -64,9 +73,8 @@ impl TestServer {
         // Keeps the server away from the user's own settings.
         let home = tempfile::tempdir()?;
         let mut child = Command::new(env!("CARGO_BIN_EXE_zed_web_server"))
-            .args(["--port", "0", "--workspace"])
-            .arg(workspace.path())
-            .args(extra_arguments)
+            .args(["--port", "0"])
+            .args(arguments)
             .env("HOME", home.path())
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_DATA_HOME")
@@ -77,18 +85,13 @@ impl TestServer {
 
         let stderr = child.stderr.take().context("stderr is piped")?;
         let mut lines = BufReader::new(stderr).lines();
-        let mut runtime_dir = None;
+        let runtime_dirs = Arc::<Mutex<Vec<PathBuf>>>::default();
         let mut output = String::new();
         let host = with_timeout("starting zed_web_server", async {
             loop {
                 let Some(line) = lines.next_line().await? else {
                     bail!("zed_web_server exited:\n{output}");
                 };
-                if line.contains("started ")
-                    && let Some((_, path)) = line.rsplit_once(" in ")
-                {
-                    runtime_dir = Some(PathBuf::from(path));
-                }
                 if let Some((_, host)) = line.split_once("listening on http://") {
                     return Ok(host.to_string());
                 }
@@ -98,18 +101,37 @@ impl TestServer {
         })
         .await?;
         // Keeps the pipe from filling up or breaking.
-        tokio::spawn(async move {
-            while let Ok(Some(line)) = lines.next_line().await {
-                eprintln!("{line}");
+        tokio::spawn({
+            let runtime_dirs = runtime_dirs.clone();
+            async move {
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if line.contains("started ")
+                        && let Some((_, path)) = line.rsplit_once(" in ")
+                        && path.contains("zed-web-")
+                    {
+                        runtime_dirs
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(path.into());
+                    }
+                    eprintln!("{line}");
+                }
             }
         });
         Ok(Self {
             child,
             host,
-            runtime_dir: runtime_dir.context("the runtime directory was not logged")?,
+            runtime_dirs,
             workspace,
-            _home: home,
+            home,
         })
+    }
+
+    fn runtime_dirs(&self) -> Vec<PathBuf> {
+        self.runtime_dirs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn workspace_path(&self) -> Result<String> {
@@ -129,18 +151,29 @@ impl TestServer {
         })
         .await?;
         ensure!(status.success(), "zed_web_server exited with {status}");
-        ensure!(
-            !self.runtime_dir.exists(),
-            "the runtime directory was not removed"
-        );
+        for runtime_dir in self.runtime_dirs() {
+            ensure!(
+                !runtime_dir.exists(),
+                "{} was not removed",
+                runtime_dir.display()
+            );
+        }
         Ok(())
     }
 
     /// Returns the status code, the headers in lowercase, and the body.
     async fn get(&self, path: &str, headers: &str) -> Result<(u16, String, String)> {
+        self.get_from_host(path, &self.host, headers).await
+    }
+
+    async fn get_from_host(
+        &self,
+        path: &str,
+        host: &str,
+        headers: &str,
+    ) -> Result<(u16, String, String)> {
         with_timeout(path, async {
             let mut stream = TcpStream::connect(&self.host).await?;
-            let host = &self.host;
             stream
                 .write_all(
                     format!(
@@ -469,7 +502,9 @@ async fn test_remote_server_is_restarted_after_it_exits() -> Result<()> {
             let worktree_id = add_worktree(&session, server.workspace_path()?).await?;
             wait_for_entry(&mut messages, worktree_id, FILE_NAME).await?;
 
-            let process_id = std::fs::read_to_string(server.runtime_dir.join("server.pid"))?;
+            let runtime_dirs = server.runtime_dirs();
+            let runtime_dir = runtime_dirs.first().context("no remote server started")?;
+            let process_id = std::fs::read_to_string(runtime_dir.join("server.pid"))?;
             send_signal("KILL", process_id.trim()).await?;
             let close_code = with_timeout("losing the server", async { connection.await? }).await?;
             assert_eq!(close_code, Some(1011));
@@ -506,13 +541,12 @@ async fn test_identified_sessions_have_their_own_state() -> Result<()> {
             assert_eq!(attachment, Attachment::Resumed);
             open_buffer(&session, &mut messages, worktree_id, FILE_NAME).await?;
 
-            // A new page finds none of the state of the first one, and ends its session.
+            // A new page finds none of the state of the first one, which keeps running.
             let other_session = RpcSession::new(2000);
-            server
+            let (attachment, _other_connection) = server
                 .attach_to("/ws/rpc?session=second", &other_session, &[])
                 .await?;
-            let close_code = with_timeout("being replaced", async { connection.await? }).await?;
-            assert_eq!(close_code, Some(CLOSE_CODE_REPLACED));
+            assert_eq!(attachment, Attachment::New);
             let request = other_session.request(proto::OpenBufferByPath {
                 project_id: REMOTE_SERVER_PROJECT_ID,
                 worktree_id,
@@ -523,8 +557,19 @@ async fn test_identified_sessions_have_their_own_state() -> Result<()> {
                     .await
                     .is_err()
             );
+            open_buffer(&session, &mut messages, worktree_id, "source/main.rs").await?;
 
-            let mut socket = server.open_websocket(resume_first, &[]).await?;
+            // The same session can only be connected once.
+            let resumed_session = RpcSession::new(3000);
+            server
+                .attach_to(resume_first, &resumed_session, &[])
+                .await?;
+            let close_code = with_timeout("being replaced", async { connection.await? }).await?;
+            assert_eq!(close_code, Some(CLOSE_CODE_REPLACED));
+
+            let mut socket = server
+                .open_websocket("/ws/rpc?session=unknown&resume=true", &[])
+                .await?;
             let message = with_timeout("being refused", async {
                 Ok(socket.next().await.context("the socket closed")??)
             })
@@ -533,9 +578,259 @@ async fn test_identified_sessions_have_their_own_state() -> Result<()> {
                 bail!("expected a close frame, but got {message:?}");
             };
             assert_eq!(u16::from(frame.code), CLOSE_CODE_SESSION_LOST);
+            assert_eq!(server.runtime_dirs().len(), 2);
             server.stop().await
         })
         .await
+}
+
+#[tokio::test]
+async fn test_two_projects_are_edited_at_the_same_time() -> Result<()> {
+    LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir()?;
+            for name in ["project-a", "project-b"] {
+                std::fs::create_dir(directory.path().join(name))?;
+                std::fs::write(directory.path().join(name).join(FILE_NAME), name)?;
+            }
+            let server = TestServer::start_in(directory, &[]).await?;
+            assert!(server.runtime_dirs().is_empty());
+
+            let mut tabs = Vec::new();
+            for (index, name) in ["project-a", "project-b"].into_iter().enumerate() {
+                let session = RpcSession::new(1000 * (index as u32 + 1));
+                let mut messages = session.subscribe();
+                let path = format!("/ws/rpc?session=tab-{index}");
+                let (attachment, connection) = server.attach_to(&path, &session, &[]).await?;
+                assert_eq!(attachment, Attachment::New);
+                let project = format!("{}/{name}", server.workspace_path()?);
+                let worktree_id = add_worktree(&session, project).await?;
+                let buffer = open_buffer(&session, &mut messages, worktree_id, FILE_NAME).await?;
+                assert_eq!(buffer.text(), name);
+                tabs.push((name, session, buffer, connection));
+            }
+            assert_eq!(server.runtime_dirs().len(), 2);
+
+            // Alternates between the tabs, so that each is used after the other one was.
+            for round in ["first ", "second "] {
+                for (name, session, buffer, connection) in &mut tabs {
+                    buffer.edit(0..0, round)?;
+                    save_buffer(session, buffer).await?;
+                    assert_eq!(
+                        read_file(&server, format!("{name}/{FILE_NAME}"))?,
+                        buffer.text()
+                    );
+                    assert!(!connection.is_finished(), "{name} was disconnected");
+                }
+            }
+            assert_eq!(
+                read_file(&server, "project-a/hello.txt")?,
+                "second first project-a"
+            );
+            assert_eq!(
+                read_file(&server, "project-b/hello.txt")?,
+                "second first project-b"
+            );
+            server.stop().await
+        })
+        .await
+}
+
+fn encode_query(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| format!("%{byte:02X}"))
+        .collect::<String>()
+}
+
+async fn list_directory(server: &TestServer, query: &str) -> Result<(u16, Value)> {
+    let (status, _, body) = server.get(&format!("/api/fs/list{query}"), "").await?;
+    Ok((status, serde_json::from_str(&body).unwrap_or(Value::Null)))
+}
+
+fn entry_names(listing: &Value) -> Vec<&str> {
+    listing["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["name"].as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn test_directories_can_be_browsed_without_a_workspace() -> Result<()> {
+    let server = TestServer::start_in(tempfile::tempdir()?, &[]).await?;
+    let home = server.home.path().canonicalize()?;
+    for path in ["zebra", "Apple/.git", "mango 망고/inner", ".config"] {
+        std::fs::create_dir_all(home.join(path))?;
+    }
+    std::fs::write(home.join("file.txt"), "")?;
+    let home = home.to_string_lossy().into_owned();
+
+    let (_, _, body) = server.get("/api/config", "").await?;
+    let configuration = serde_json::from_str::<Value>(&body)?;
+    assert_eq!(configuration["workspace_path"], Value::Null);
+    assert_eq!(configuration["home_dir"], json!(home));
+    assert_eq!(configuration["rpc_available"], true);
+
+    let (status, listing) = list_directory(&server, "").await?;
+    assert_eq!(status, 200);
+    assert_eq!(listing["path"], json!(home));
+    assert_eq!(listing["root_dir"], Value::Null);
+    assert_eq!(entry_names(&listing), ["Apple", "mango 망고", "zebra"]);
+    assert_eq!(
+        listing["entries"][0],
+        json!({ "name": "Apple", "path": format!("{home}/Apple"), "is_git_repo": true })
+    );
+    assert_eq!(listing["entries"][1]["is_git_repo"], false);
+
+    let (_, listing) = list_directory(&server, "?path=~&include_hidden=true").await?;
+    assert_eq!(
+        entry_names(&listing),
+        [".config", "Apple", "mango 망고", "zebra"]
+    );
+    let path = encode_query("~/mango 망고");
+    let (_, listing) = list_directory(&server, &format!("?path={path}")).await?;
+    assert_eq!(listing["parent"], json!(home));
+    assert_eq!(entry_names(&listing), ["inner"]);
+
+    for (path, expected_status) in [("~/missing", 404), ("~/file.txt", 400), ("relative", 400)] {
+        let (status, _) = list_directory(&server, &format!("?path={path}")).await?;
+        assert_eq!(status, expected_status, "{path}");
+    }
+
+    // Nothing says where to start, so these start in the home directory.
+    let mut connection = ProcessConnection::spawn_shell(&server, "pwd -P").await?;
+    assert_eq!(connection.next_line().await?, home);
+    server.stop().await
+}
+
+async fn create_terminal(server: &TestServer, cwd: String) -> Result<TerminalConnection> {
+    let mut connection = TerminalConnection::open(server).await?;
+    connection
+        .send(&PtyClientMessage::Create {
+            command: PtyCommand {
+                cwd: Some(cwd),
+                program: Some("/bin/sh".into()),
+                arguments: vec!["-c".into(), "pwd -P; sleep 100".into()],
+                ..PtyCommand::default()
+            },
+            size: PTY_SIZE,
+        })
+        .await?;
+    Ok(connection)
+}
+
+#[tokio::test]
+async fn test_root_dir_applies_to_everything_that_opens_a_directory() -> Result<()> {
+    LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir()?;
+            let base = directory.path().canonicalize()?;
+            for path in ["root/project-a", "root/project-b", "outside/secret"] {
+                std::fs::create_dir_all(base.join(path))?;
+            }
+            std::os::unix::fs::symlink(base.join("outside"), base.join("root/escape"))?;
+            let root = base.join("root").to_string_lossy().into_owned();
+            let server = TestServer::start_in(directory, &["--root-dir", &root]).await?;
+
+            let (status, listing) = list_directory(&server, "").await?;
+            assert_eq!(status, 200);
+            assert_eq!(listing["path"], json!(root));
+            assert_eq!(listing["root_dir"], json!(root));
+            assert_eq!(listing["parent"], Value::Null);
+            assert_eq!(entry_names(&listing), ["project-a", "project-b"]);
+
+            let session = RpcSession::new(1000);
+            let (_, _connection) = server
+                .attach_to("/ws/rpc?session=tab", &session, &[])
+                .await?;
+            for path in [
+                format!("{root}/.."),
+                format!("{root}/project-a/../../outside"),
+                format!("{root}/escape"),
+                format!("{root}/escape/secret"),
+                "/".to_string(),
+                "~".to_string(),
+            ] {
+                let query = format!("?path={}", encode_query(&path));
+                assert_eq!(list_directory(&server, &query).await?.0, 403, "{path}");
+
+                let mut terminal = create_terminal(&server, path.clone()).await?;
+                let PtyServerMessage::Failed { message } = terminal.receive_message().await? else {
+                    bail!("a terminal was started in {path}");
+                };
+                assert!(message.contains("--root-dir"), "{message}");
+
+                let command = ProcessCommand {
+                    program: "/bin/pwd".into(),
+                    cwd: Some(path.clone()),
+                    ..ProcessCommand::default()
+                };
+                let message = ProcessConnection::spawn(&server, command)
+                    .await?
+                    .err()
+                    .with_context(|| format!("a process was started in {path}"))?;
+                assert!(message.contains("--root-dir"), "{message}");
+
+                assert!(
+                    add_worktree(&session, path.clone()).await.is_err(),
+                    "{path} was opened"
+                );
+                let request = session.request(proto::ListRemoteDirectory {
+                    dev_server_id: REMOTE_SERVER_PROJECT_ID,
+                    path: path.clone(),
+                    config: None,
+                });
+                assert!(
+                    with_timeout("being refused", request).await.is_err(),
+                    "{path} was listed"
+                );
+            }
+
+            // Being refused doesn't affect the rest of the session.
+            for name in ["project-a", "project-b"] {
+                let path = format!("{root}/{name}");
+                add_worktree(&session, path.clone()).await?;
+                let mut terminal = create_terminal(&server, path.clone()).await?;
+                terminal.receive_message().await?;
+                terminal.read_until(&format!("{path}\r\n")).await?;
+                let mut process = ProcessConnection::spawn(
+                    &server,
+                    ProcessCommand {
+                        program: "/bin/pwd".into(),
+                        cwd: Some(path.clone()),
+                        ..ProcessCommand::default()
+                    },
+                )
+                .await?
+                .map_err(|message| anyhow::anyhow!(message))?;
+                let (output, _) = process.finish().await?;
+                assert_eq!(String::from_utf8(output)?, format!("{path}\n"));
+            }
+            server.stop().await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn test_workspace_has_to_be_inside_of_root_dir() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let output = with_timeout("refusing to start", async {
+        Ok(Command::new(env!("CARGO_BIN_EXE_zed_web_server"))
+            .args(["--port", "0", "--root-dir"])
+            .arg(root.path())
+            .arg("--workspace")
+            .arg(workspace.path())
+            .kill_on_drop(true)
+            .output()
+            .await?)
+    })
+    .await?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("outside of --root-dir"));
+    Ok(())
 }
 
 const PTY_SIZE: PtySize = PtySize {
@@ -1107,6 +1402,7 @@ async fn test_requests_need_token_and_same_origin() -> Result<()> {
 
     assert_eq!(server.get("/health", "").await?.0, 200);
     assert_eq!(server.get("/api/config", "").await?.0, 401);
+    assert_eq!(server.get("/api/fs/list", "").await?.0, 401);
     for path in ["/ws", "/ws/rpc", "/ws/pty", "/ws/process"] {
         assert_eq!(server.websocket_status(path, &[]).await?, 401);
     }
@@ -1119,6 +1415,13 @@ async fn test_requests_need_token_and_same_origin() -> Result<()> {
     let (status, headers, _) = server.get(&format!("/?token={TOKEN}"), "").await?;
     assert_eq!(status, 303);
     assert!(headers.contains("location: /\r\n"), "{headers}");
+    let (_, headers, _) = server
+        .get(&format!("/?folder=%2Ftmp&token={TOKEN}"), "")
+        .await?;
+    assert!(
+        headers.contains("location: /?folder=%2ftmp\r\n"),
+        "{headers}"
+    );
     let (status, headers, _) = server
         .get(
             &format!("/api/auth?token={TOKEN}"),
@@ -1149,12 +1452,19 @@ async fn test_requests_need_token_and_same_origin() -> Result<()> {
         serde_json::json!({
             "detected_agents": null,
             "workspace_path": server.workspace_path()?,
+            "home_dir": server.home.path().canonicalize()?,
+            "root_dir": null,
             "rpc_available": true,
             "auth_required": true,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
         })
     );
+
+    let (status, _, _) = server
+        .get("/api/fs/list", &format!("Cookie: {cookie}\r\n"))
+        .await?;
+    assert_eq!(status, 200);
 
     let origin = format!("http://{}", server.host);
     for path in ["/ws", "/ws/rpc", "/ws/pty", "/ws/process"] {
@@ -1184,6 +1494,11 @@ async fn test_echo_endpoint_works_without_token() -> Result<()> {
         assert_eq!(server.websocket_status(path, &rebound_host).await?, 403);
     }
 
+    for path in ["/api/config", "/api/fs/list"] {
+        let (status, _, _) = server.get_from_host(path, "evil.example", "").await?;
+        assert_eq!(status, 403, "{path}");
+    }
+
     let (mut socket, _) = connect_async(format!("ws://{}/ws", server.host)).await?;
     socket.send(Message::Text("한글".into())).await?;
     let reply = with_timeout("waiting for the echo", async {
@@ -1195,19 +1510,22 @@ async fn test_echo_endpoint_works_without_token() -> Result<()> {
 }
 
 #[tokio::test]
-async fn test_workspace_is_not_exposed_to_network_without_token() -> Result<()> {
+async fn test_files_are_not_exposed_to_network_without_token() -> Result<()> {
     let workspace = tempfile::tempdir()?;
-    let output = with_timeout("refusing to start", async {
-        Ok(Command::new(env!("CARGO_BIN_EXE_zed_web_server"))
-            .args(["--bind", "0.0.0.0", "--port", "0", "--workspace"])
-            .arg(workspace.path())
-            .kill_on_drop(true)
-            .output()
-            .await?)
-    })
-    .await?;
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--auth-token is required"));
+    let workspace_path = workspace.path().to_string_lossy().into_owned();
+    for extra_arguments in [&[][..], &["--workspace", &workspace_path]] {
+        let output = with_timeout("refusing to start", async {
+            Ok(Command::new(env!("CARGO_BIN_EXE_zed_web_server"))
+                .args(["--bind", "0.0.0.0", "--port", "0"])
+                .args(extra_arguments)
+                .kill_on_drop(true)
+                .output()
+                .await?)
+        })
+        .await?;
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--auth-token is required"));
+    }
     Ok(())
 }
 

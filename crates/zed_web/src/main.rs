@@ -15,6 +15,10 @@ mod echo_connection;
 #[cfg(any(test, target_family = "wasm"))]
 mod open_files;
 #[cfg(target_family = "wasm")]
+mod project_picker;
+#[cfg(any(test, target_family = "wasm"))]
+mod projects;
+#[cfg(target_family = "wasm")]
 mod remote_project;
 #[cfg(target_family = "wasm")]
 mod status_items;
@@ -34,6 +38,7 @@ use {
     configuration::Configuration,
     gpui::{App, AppContext as _, Application, AsyncApp, WindowOptions},
     gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform},
+    project_picker::ProjectPicker,
     std::rc::Rc,
     validation_view::ValidationView,
     wasm_bindgen::prelude::*,
@@ -77,10 +82,7 @@ pub fn start() {
 async fn open_window(cx: &mut AsyncApp) -> Result<()> {
     let app_state = application_state::initialize(cx).await?;
     let configuration = Configuration::fetch().await?;
-    let workspace_path = configuration
-        .available_workspace()
-        .filter(|_| !is_diagnostics_requested());
-    let Some(workspace_path) = workspace_path else {
+    if !configuration.rpc_available || is_diagnostics_requested() {
         cx.update(|cx| {
             cx.open_window(WindowOptions::default(), |window, cx| {
                 cx.new(|cx| ValidationView::new(true, window, cx))
@@ -88,18 +90,33 @@ async fn open_window(cx: &mut AsyncApp) -> Result<()> {
         })
         .await?;
         return Ok(());
-    };
-    let project = remote_project::open(&configuration, workspace_path, &app_state, cx)
+    }
+    let (project_path, problem) = projects::initial_project(&configuration).await;
+    let project = remote_project::open(&configuration, project_path.as_deref(), &app_state, cx)
         .await
-        .context("could not open the workspace")?;
-    cx.update(|cx| {
-        cx.on_window_closed(|_, _| show_closed_message()).detach();
-        cx.open_window(WindowOptions::default(), |window, cx| {
-            cx.new(|cx| web_workspace::build(project, app_state, window, cx))
+        .context("could not open the project")?;
+    let window = cx
+        .update(|cx| {
+            projects::set_current_project(project_path.clone(), cx);
+            cx.on_window_closed(|_, _| show_closed_message()).detach();
+            cx.open_window(WindowOptions::default(), |window, cx| {
+                cx.new(|cx| web_workspace::build(project, app_state, window, cx))
+            })
         })
+        .await?;
+    window.update(cx, |multi_workspace, window, cx| {
+        multi_workspace
+            .workspace()
+            .clone()
+            .update(cx, |workspace, cx| {
+                if let Some(problem) = problem {
+                    workspace.show_error(format!("{problem:#}"), cx);
+                }
+                if project_path.is_none() {
+                    ProjectPicker::toggle(workspace, window, cx);
+                }
+            })
     })
-    .await?;
-    Ok(())
 }
 
 /// Whether the page was opened with `?diagnostics=1`.

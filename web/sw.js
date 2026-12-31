@@ -20,19 +20,21 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
+  const isIndex = url.pathname === "/" || url.pathname === "/index.html";
   if (
     request.method !== "GET" ||
     url.origin !== self.location.origin ||
     url.pathname.startsWith("/ws") ||
     url.pathname.startsWith("/api/") ||
-    // Also keeps the token in `/?token=<TOKEN>` out of the cache.
-    url.search !== ""
+    // Also keeps the token in `/?token=<TOKEN>` out of the cache. The page is the same for every
+    // folder.
+    [...url.searchParams.keys()].some((name) => !isIndex || name !== "folder")
   ) {
     return;
   }
   if (HASHED_ASSET.test(url.pathname)) {
     event.respondWith(cacheFirst(event));
-  } else if (url.pathname === "/" || url.pathname === "/index.html") {
+  } else if (isIndex) {
     event.respondWith(networkFirst(event));
   }
 });

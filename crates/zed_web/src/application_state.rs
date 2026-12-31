@@ -20,7 +20,7 @@ use util::ResultExt as _;
 use vim_mode_setting::{HelixModeSetting, VimModeSetting};
 use workspace::{AppState, WorkspaceDb, WorkspaceStore};
 
-use crate::{browser, terminal_keybar, web_workspace};
+use crate::{browser, project_picker, terminal_keybar, web_workspace};
 
 /// Holds the settings file once it differs from `SETTINGS`, because `WebFs` only exists as long as
 /// the page.
@@ -387,12 +387,13 @@ fn bind_keys(cx: &mut App) -> Result<()> {
         }
     }
     browser::bind_fallback_keys(cx);
+    project_picker::bind_keys(cx);
     crate::text_input::bind_keys(cx);
     crate::validation_view::bind_keys(cx);
     Ok(())
 }
 
-fn is_apple_platform() -> bool {
+pub fn is_apple_platform() -> bool {
     web_sys::window()
         .and_then(|window| window.navigator().platform().ok())
         .is_some_and(|platform| {

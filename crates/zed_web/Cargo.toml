@@ -42,7 +42,9 @@ go_to_line.workspace = true
 language_model.workspace = true
 language_selector.workspace = true
 markdown_preview.workspace = true
+menu.workspace = true
 paths.workspace = true
+picker.workspace = true
 project_panel.workspace = true
 search.workspace = true
 svg_preview.workspace = true
@@ -89,6 +91,7 @@ web-sys = { workspace = true, features = [
     "Element",
     "ErrorEvent",
     "Event",
+    "History",
     "HtmlElement",
     "KeyboardEvent",
     "Node",
@@ -96,6 +99,7 @@ web-sys = { workspace = true, features = [
     "MessageEvent",
     "Navigator",
     "Response",
+    "UrlSearchParams",
     "WebSocket",
     "Window",
     "console",

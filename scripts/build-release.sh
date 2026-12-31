@@ -58,6 +58,6 @@ done
 cat <<EOF
 
 Start it with:
-  $output_directory/zed_web_server --workspace /path/to/project
-Then open http://127.0.0.1:7788. See docs/WEB_DEPLOYMENT.md for reaching it from other devices.
+  $output_directory/zed_web_server
+Then open http://127.0.0.1:7788 and choose a project. See docs/WEB_DEPLOYMENT.md for reaching it from other devices.
 EOF

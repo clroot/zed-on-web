@@ -6,7 +6,7 @@ use db::kvp::KeyValueStore;
 use gpui::{App, Global, KeyBinding, actions};
 use util::ResultExt as _;
 use wasm_bindgen::prelude::*;
-use workspace::{CloseActiveItem, NewFile, ReopenClosedItem};
+use workspace::{CloseActiveItem, NewFile, NewWindow, ReopenClosedItem};
 
 const KEEP_SCREEN_ON_KEY: &str = "zed_web_keep_screen_on";
 
@@ -71,7 +71,17 @@ pub fn write_preference(key: &'static str, value: String, cx: &App) {
     });
 }
 
-/// Browsers only pass `cmd-w`, `cmd-n` and `cmd-shift-t` on to installed apps.
+/// Opens another tab that has its own process and doesn't know this one.
+pub fn open_tab(url: &str) -> Result<()> {
+    web_sys::window()
+        .ok_or_else(|| anyhow!("no browser window is available"))?
+        // With `noopener`, this returns nothing even if it succeeds.
+        .open_with_url_and_target_and_features(url, "_blank", "noopener")
+        .map(drop)
+        .map_err(|error| anyhow!("could not open a tab: {error:?}"))
+}
+
+/// Browsers only pass `cmd-w`, `cmd-n`, `cmd-shift-n` and `cmd-shift-t` on to installed apps.
 pub fn bind_fallback_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(
@@ -83,6 +93,7 @@ pub fn bind_fallback_keys(cx: &mut App) {
             Some("Workspace"),
         ),
         KeyBinding::new("alt-n", NewFile, Some("Workspace")),
+        KeyBinding::new("alt-shift-n", NewWindow, Some("Workspace")),
         KeyBinding::new("alt-shift-t", ReopenClosedItem, Some("Workspace")),
     ]);
 }
@@ -98,7 +109,7 @@ fn normalize_fallback_shortcut(event: web_sys::Event) {
     }
     let key = match (event.code().as_str(), event.shift_key()) {
         ("KeyW", false) => "w",
-        ("KeyN", false) => "n",
+        ("KeyN", _) => "n",
         ("KeyT", true) => "t",
         _ => return,
     };
