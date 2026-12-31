@@ -682,7 +682,7 @@ impl PickerDelegate for CommandPaletteDelegate {
     fn finalize_update_matches(
         &mut self,
         query: String,
-        duration: Duration,
+        #[cfg_attr(target_family = "wasm", allow(unused_variables))] duration: Duration,
         _: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> bool {
@@ -690,10 +690,16 @@ impl PickerDelegate for CommandPaletteDelegate {
             return true;
         };
 
-        match cx
+        let mut receiver = rx.clone();
+        #[cfg(not(target_family = "wasm"))]
+        let result = cx
             .foreground_executor()
-            .block_with_timeout(duration, rx.clone().recv())
-        {
+            .block_with_timeout(duration, receiver.recv());
+        // Browsers can't wait for the task, which shares their only thread, so this only takes
+        // matches that have arrived already.
+        #[cfg(target_family = "wasm")]
+        let result = receiver.try_recv().map(Some);
+        match result {
             Ok(Some((commands, matches, interceptor_result))) => {
                 self.matches_updated(query, commands, matches, interceptor_result, cx);
                 true

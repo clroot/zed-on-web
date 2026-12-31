@@ -57,10 +57,8 @@ serde_json.workspace = true
 settings.workspace = true
 smallvec.workspace = true
 strum.workspace = true
-sysinfo.workspace = true
 task.workspace = true
 telemetry.workspace = true
-terminal.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
 time.workspace = true
@@ -76,6 +74,11 @@ workspace.workspace = true
 git_ui_core.workspace = true
 zed_actions.workspace = true
 ztracing.workspace = true
+web-time.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+sysinfo.workspace = true
+terminal.workspace = true
 
 [dev-dependencies]
 ctor.workspace = true

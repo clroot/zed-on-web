@@ -2,6 +2,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Result;
 use askpass::EncryptedPassword;
+#[cfg(not(target_family = "wasm"))]
 use auto_update::AutoUpdater;
 use futures::{FutureExt as _, channel::oneshot, select};
 use gpui::{
@@ -253,6 +254,8 @@ impl RemoteConnectionModal {
                 (options.distro_name.clone(), None, true, false)
             }
             RemoteConnectionOptions::Docker(options) => (options.name.clone(), None, false, true),
+            #[cfg(target_family = "wasm")]
+            RemoteConnectionOptions::Web(options) => (options.url.clone(), None, false, false),
             #[cfg(feature = "test-support")]
             RemoteConnectionOptions::Mock(options) => {
                 (format!("mock-{}", options.id), None, false, false)
@@ -742,6 +745,34 @@ pub fn connect(
 }
 
 use anyhow::Context as _;
+
+/// Stands in for the native updater. Browsers connect to servers that are already installed.
+#[cfg(target_family = "wasm")]
+struct AutoUpdater;
+
+#[cfg(target_family = "wasm")]
+impl AutoUpdater {
+    async fn download_remote_server_release(
+        _release_channel: ReleaseChannel,
+        _version: Option<Version>,
+        _os: &str,
+        _arch: &str,
+        _set_status: impl Fn(&str, &mut AsyncApp) + Send + 'static,
+        _cx: &mut AsyncApp,
+    ) -> Result<PathBuf> {
+        anyhow::bail!("browsers cannot download the remote server")
+    }
+
+    async fn get_remote_server_release_url(
+        _release_channel: ReleaseChannel,
+        _version: Option<Version>,
+        _os: &str,
+        _arch: &str,
+        _cx: &mut AsyncApp,
+    ) -> Result<Option<String>> {
+        anyhow::bail!("browsers cannot download the remote server")
+    }
+}
 
 #[cfg(test)]
 mod tests {

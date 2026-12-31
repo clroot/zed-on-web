@@ -19,7 +19,6 @@ test-support = ["remote/test-support"]
 [dependencies]
 anyhow.workspace = true
 askpass.workspace = true
-auto_update.workspace = true
 futures.workspace = true
 gpui.workspace = true
 log.workspace = true
@@ -33,6 +32,9 @@ theme_settings.workspace = true
 ui.workspace = true
 ui_input.workspace = true
 workspace.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+auto_update.workspace = true
 
 [dev-dependencies]
 editor.workspace = true

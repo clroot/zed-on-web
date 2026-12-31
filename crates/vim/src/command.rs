@@ -27,7 +27,6 @@ use std::{
     process::Stdio,
     str::Chars,
     sync::{Arc, OnceLock},
-    time::Instant,
 };
 use task::{HideStrategy, RevealStrategy, SaveStrategy, Shell, SpawnInTerminal, TaskId};
 use ui::ActiveTheme;
@@ -36,6 +35,7 @@ use util::{
     paths::PathStyle,
     rel_path::{RelPath, RelPathBuf},
 };
+use web_time::Instant;
 use workspace::{Item, SaveIntent, Workspace, notifications::NotifyResultExt};
 use workspace::{SplitDirection, notifications::DetachAndPromptErr};
 use zed_actions::{OpenDocs, RevealTarget};
@@ -2539,8 +2539,20 @@ impl ShellExec {
         let is_read = self.is_read;
 
         let task = cx.spawn_in(window, async move |vim, cx| {
-            let Some(mut process) = process_task.await.log_err() else {
-                return;
+            let mut process = match process_task.await {
+                Ok(process) => process,
+                Err(error) => {
+                    vim.update_in(cx, |vim, window, cx| {
+                        vim.cancel_running_command(window, cx);
+                        if let Some(workspace) = vim.workspace(window, cx) {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.show_error(format!("{error:#}"), cx)
+                            });
+                        }
+                    })
+                    .log_err();
+                    return;
+                }
             };
             process.stdout(Stdio::piped());
             process.stderr(Stdio::piped());

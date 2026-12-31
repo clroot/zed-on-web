@@ -6732,9 +6732,13 @@ impl GitPanel {
                 // Any failure inside `gather` is logged and produces an empty
                 // section; this `.await` itself cannot meaningfully fail and
                 // must never prevent us from showing the queue dump.
+                #[cfg(not(target_family = "wasm"))]
                 let diagnostics = cx
                     .background_spawn(crate::git_runtime_diagnostics::gather())
                     .await;
+                // Git runs on the server, out of reach of a browser's process inspection.
+                #[cfg(target_family = "wasm")]
+                let diagnostics = serde_json::Value::Null;
 
                 let mut combined = queue_value;
                 if let serde_json::Value::Object(ref mut map) = combined

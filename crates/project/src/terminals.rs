@@ -68,6 +68,17 @@ impl Project {
     }
 }
 
+#[cfg(target_family = "wasm")]
+impl Project {
+    pub fn exec_in_shell(
+        &self,
+        _command: String,
+        _cx: &mut Context<Self>,
+    ) -> Task<Result<smol::process::Command>> {
+        Task::ready(Err(anyhow!("running shell commands is not supported in browsers")))
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl Project {
     pub fn create_terminal_task(

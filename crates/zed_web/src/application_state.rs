@@ -5,7 +5,7 @@ use assets::Assets;
 use client::{Client, UserStore};
 use db::{AppDatabase, kvp::KeyValueStore};
 use fs::{Fs, WebFs};
-use futures::FutureExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use git::GitHostingProviderRegistry;
 use gpui::{App, AppContext as _, AsyncApp, UpdateGlobal as _};
 use language::{
@@ -15,11 +15,24 @@ use language::{
 use lsp::LanguageServerBinary;
 use release_channel::AppVersion;
 use session::{AppSession, Session};
-use settings::{KeymapFile, SettingsStore};
+use settings::{KeymapFile, Settings as _, SettingsStore};
+use util::ResultExt as _;
+use vim_mode_setting::{HelixModeSetting, VimModeSetting};
 use workspace::{AppState, WorkspaceStore};
 
-/// Overrides Zed's default settings, because there is no settings file to change them in.
-const SETTINGS: &str = r#"{ "telemetry": { "diagnostics": false, "metrics": false } }"#;
+use crate::web_workspace;
+
+/// The initial contents of the settings file, which is lost when the page is closed.
+const SETTINGS: &str = r#"{
+  "telemetry": { "diagnostics": false, "metrics": false },
+  "auto_update": false,
+  "disable_ai": true,
+  "use_system_path_prompts": false,
+  "when_closing_with_no_tabs": "keep_window_open",
+  "project_panel": { "dock": "left" },
+  "git_panel": { "dock": "left" }
+}
+"#;
 
 /// The bundled languages, and the names of the language servers that the `languages` crate, which
 /// can't run in a browser, provides for each.
@@ -87,15 +100,34 @@ pub async fn initialize(cx: &mut AsyncApp) -> Result<Arc<AppState>> {
         KeyValueStore::from_app_db(&database),
     )
     .await;
+    let file_system: Arc<dyn Fs> = WebFs::new();
+    file_system.create_dir(paths::config_dir()).await?;
+    file_system
+        .atomic_write(paths::settings_file().clone(), SETTINGS.to_string())
+        .await?;
     cx.update(|cx| {
         cx.set_global(database);
-        let app_state = initialize_globals(session, cx)?;
+        let app_state = initialize_globals(session, file_system.clone(), cx)?;
+        watch_settings_file(file_system, cx);
         bind_keys(cx)?;
+        let mut keymap_settings = KeymapSettings::read(cx);
+        cx.observe_global::<SettingsStore>(move |cx| {
+            let new_settings = KeymapSettings::read(cx);
+            if std::mem::replace(&mut keymap_settings, new_settings) != new_settings {
+                cx.clear_key_bindings();
+                bind_keys(cx).log_err();
+            }
+        })
+        .detach();
         Ok(app_state)
     })
 }
 
-fn initialize_globals(session: Session, cx: &mut App) -> Result<Arc<AppState>> {
+fn initialize_globals(
+    session: Session,
+    file_system: Arc<dyn Fs>,
+    cx: &mut App,
+) -> Result<Arc<AppState>> {
     project::trusted_worktrees::init(Default::default(), cx);
     release_channel::init(AppVersion::load(env!("CARGO_PKG_VERSION"), None, None), cx);
     settings::init(cx);
@@ -104,7 +136,6 @@ fn initialize_globals(session: Session, cx: &mut App) -> Result<Arc<AppState>> {
     })
     .context("could not apply the settings")?;
 
-    let file_system: Arc<dyn Fs> = WebFs::new();
     <dyn Fs>::set_global(file_system.clone(), cx);
     GitHostingProviderRegistry::set_global(Arc::new(GitHostingProviderRegistry::new()), cx);
     git_hosting_providers::init(cx);
@@ -143,8 +174,21 @@ fn initialize_globals(session: Session, cx: &mut App) -> Result<Arc<AppState>> {
     })
     .detach();
 
+    command_palette::init(cx);
+    language_model::init(cx);
+    web_workspace::init(cx);
     editor::init(cx);
+    diagnostics::init(cx);
     workspace::init(app_state.clone(), cx);
+    go_to_line::init(cx);
+    file_finder::init(cx);
+    project_panel::init(cx);
+    search::init(cx);
+    vim::init(cx);
+    language_selector::init(cx);
+    git_ui::init(cx);
+    markdown_preview::init(cx);
+    svg_preview::init(cx);
     Ok(app_state)
 }
 
@@ -226,17 +270,76 @@ fn register_languages(languages: &LanguageRegistry) {
     }
 }
 
+/// Applies changes to the settings file, which actions such as toggling Vim mode make.
+fn watch_settings_file(file_system: Arc<dyn Fs>, cx: &mut App) {
+    let (mut contents, watcher) = settings::watch_config_file(
+        cx.background_executor(),
+        file_system,
+        paths::settings_file().clone(),
+    );
+    cx.spawn(async move |cx| {
+        let _watcher = watcher;
+        while let Some(contents) = contents.next().await {
+            cx.update(|cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.set_user_settings(&contents, cx).result()
+                })
+                .context("could not apply the settings")
+                .log_err();
+                cx.refresh_windows();
+            });
+        }
+    })
+    .detach();
+}
+
+/// The settings that decide which keymaps apply.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct KeymapSettings {
+    vim_mode: bool,
+    helix_mode: bool,
+}
+
+impl KeymapSettings {
+    fn read(cx: &App) -> Self {
+        Self {
+            vim_mode: VimModeSetting::get_global(cx).0,
+            helix_mode: HelixModeSetting::get_global(cx).0,
+        }
+    }
+}
+
 fn bind_keys(cx: &mut App) -> Result<()> {
-    let keymap = if is_apple_platform() {
-        "keymaps/default-macos.json"
+    let KeymapSettings {
+        vim_mode,
+        helix_mode,
+    } = KeymapSettings::read(cx);
+    // The paths in `settings` are for the platform that the app was built for.
+    let (default_keymap, overrides_keymap) = if is_apple_platform() {
+        (
+            "keymaps/default-macos.json",
+            "keymaps/specific-overrides-macos.json",
+        )
     } else {
-        settings::DEFAULT_KEYMAP_PATH
+        (
+            settings::DEFAULT_KEYMAP_PATH,
+            settings::SPECIFIC_OVERRIDES_KEYMAP_PATH,
+        )
     };
-    // The keymap also covers features that this app doesn't have.
-    cx.bind_keys(KeymapFile::load_asset_allow_partial_failure(keymap, cx)?);
+    let keymaps = [
+        (default_keymap, true),
+        (settings::VIM_KEYMAP_PATH, vim_mode || helix_mode),
+        (settings::HELIX_KEYMAP_PATH, helix_mode),
+        (overrides_keymap, true),
+    ];
+    for (keymap, is_enabled) in keymaps {
+        if is_enabled {
+            // The keymaps also cover features that this app doesn't have.
+            cx.bind_keys(KeymapFile::load_asset_allow_partial_failure(keymap, cx)?);
+        }
+    }
     crate::text_input::bind_keys(cx);
     crate::validation_view::bind_keys(cx);
-    crate::workspace_view::bind_keys(cx);
     Ok(())
 }
 

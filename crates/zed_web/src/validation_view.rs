@@ -1,7 +1,9 @@
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, SharedString,
-    Subscription, Window, actions, div, prelude::*, px, rgb,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
+    SharedString, Subscription, Window, actions, div, prelude::*, px, rgb,
 };
+
+use workspace::{Item, item::ItemEvent};
 
 use crate::{
     components::{
@@ -35,11 +37,13 @@ pub struct ValidationView {
     echo_connection: Entity<EchoConnection>,
     last_shortcut: Option<SharedString>,
     shortcut_count: usize,
+    /// Whether this fills the window, instead of being a tab in a workspace.
+    is_standalone: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ValidationView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(is_standalone: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let text_input = cx.new(|cx| TextInput::new("Type here — 한글 입력을 시험하세요", cx));
         let echo_connection = cx.new(EchoConnection::new);
         window.focus(&text_input.focus_handle(cx), cx);
@@ -53,6 +57,7 @@ impl ValidationView {
             echo_connection,
             last_shortcut: None,
             shortcut_count: 0,
+            is_standalone,
         }
     }
 
@@ -202,10 +207,23 @@ impl Focusable for ValidationView {
     }
 }
 
+impl EventEmitter<ItemEvent> for ValidationView {}
+
+impl Item for ValidationView {
+    type Event = ItemEvent;
+
+    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+        "Browser Diagnostics".into()
+    }
+
+    fn to_item_events(event: &ItemEvent, emit: &mut dyn FnMut(ItemEvent)) {
+        emit(*event)
+    }
+}
+
 impl Render for ValidationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Installed as a PWA, the page extends under the iPad's home indicator. The mode bar above
-        // this view avoids the status bar.
+        // Installed as a PWA, the page extends under the iPad's status bar and home indicator.
         let safe_area = window.insets().safe_area;
         let is_narrow = window.viewport_size().width < px(NARROW_LAYOUT_WIDTH);
 
@@ -220,9 +238,12 @@ impl Render for ValidationView {
             .text_color(rgb(TEXT))
             .font_family("IBM Plex Sans")
             .text_size(px(14.))
-            .pr(safe_area.right)
-            .pb(safe_area.bottom)
-            .pl(safe_area.left)
+            .when(self.is_standalone, |this| {
+                this.pt(safe_area.top)
+                    .pr(safe_area.right)
+                    .pb(safe_area.bottom)
+                    .pl(safe_area.left)
+            })
             .child(
                 div()
                     .size_full()

@@ -22,7 +22,6 @@ db.workspace = true
 fs.workspace = true
 futures.workspace = true
 gpui.workspace = true
-heed.workspace = true
 log.workspace = true
 paths.workspace = true
 serde.workspace = true
@@ -31,6 +30,9 @@ strum.workspace = true
 text.workspace = true
 util.workspace = true
 uuid.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+heed.workspace = true
 
 [dev-dependencies]
 fs = { workspace = true, features = ["test-support"] }

@@ -2260,6 +2260,16 @@ impl Render for MultiWorkspace {
         let workspace = self.workspace().clone();
         let workspace_key_context = workspace.update(cx, |workspace, cx| workspace.key_context(cx));
         let root = workspace.update(cx, |workspace, cx| workspace.actions(h_flex(), window, cx));
+        // Installed as a PWA, the page extends under the system's bars and the software keyboard.
+        #[cfg(target_family = "wasm")]
+        let root = {
+            let viewport_size = window.viewport_size();
+            let visible_bounds = window.fully_visible_bounds();
+            root.pt(visible_bounds.top())
+                .pr(viewport_size.width - visible_bounds.right())
+                .pb(viewport_size.height - visible_bounds.bottom())
+                .pl(visible_bounds.left())
+        };
         let (has_title_bar, has_status_bar) = {
             let workspace = workspace.read(cx);
             (

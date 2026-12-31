@@ -15,6 +15,13 @@ pub struct Configuration {
 }
 
 impl Configuration {
+    /// The path of the workspace, if the server can open it.
+    pub fn available_workspace(&self) -> Option<&str> {
+        self.workspace_path
+            .as_deref()
+            .filter(|_| self.rpc_available)
+    }
+
     pub async fn fetch() -> Result<Self> {
         let window = web_sys::window().context("no browser window is available")?;
         let response = JsFuture::from(window.fetch_with_str("/api/config"))

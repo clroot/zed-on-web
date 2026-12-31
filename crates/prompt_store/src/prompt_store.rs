@@ -1,11 +1,17 @@
 mod prompts;
+#[cfg(not(target_family = "wasm"))]
 pub mod rules_to_skills_migration;
 
+#[cfg(not(target_family = "wasm"))]
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+#[cfg(not(target_family = "wasm"))]
 use collections::HashMap;
 
-use gpui::{AppContext, SharedString, Task};
+use gpui::SharedString;
+#[cfg(not(target_family = "wasm"))]
+use gpui::{AppContext, Task};
+#[cfg(not(target_family = "wasm"))]
 use heed::{
     Database, RoTxn,
     types::{SerdeBincode, SerdeJson, Str},
@@ -13,9 +19,14 @@ use heed::{
 pub use prompts::*;
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_family = "wasm"))]
 use std::path::Path;
-use strum::{EnumIter, IntoEnumIterator as _};
+use strum::EnumIter;
+#[cfg(not(target_family = "wasm"))]
+use strum::IntoEnumIterator as _;
+#[cfg(not(target_family = "wasm"))]
 use text::LineEnding;
+#[cfg(not(target_family = "wasm"))]
 use util::ResultExt;
 use uuid::Uuid;
 
@@ -27,6 +38,7 @@ pub struct PromptMetadata {
     pub saved_at: DateTime<Utc>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl PromptMetadata {
     fn builtin(builtin: BuiltInPrompt) -> Self {
         Self {
@@ -131,18 +143,21 @@ impl std::fmt::Display for PromptId {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct PromptStore {
     env: heed::Env,
     metadata_cache: MetadataCache,
     bodies: Database<SerdeJson<PromptId>, Str>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Default)]
 struct MetadataCache {
     metadata: Vec<PromptMetadata>,
     metadata_by_id: HashMap<PromptId, PromptMetadata>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl MetadataCache {
     fn from_db(
         db: Database<SerdeJson<PromptId>, SerdeJson<PromptMetadata>>,
@@ -185,6 +200,7 @@ impl MetadataCache {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl PromptStore {
     fn open(db_path: &Path) -> Result<Option<Self>> {
         if !db_path.join("data.mdb").try_exists()? {
@@ -300,16 +316,19 @@ impl PromptStore {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Deprecated: Legacy V1 prompt ID format, used only for migrating data from old databases. Use `PromptId` instead.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Hash)]
 struct PromptIdV1(Uuid);
 
+#[cfg(not(target_family = "wasm"))]
 impl From<UserPromptId> for PromptIdV1 {
     fn from(id: UserPromptId) -> Self {
         PromptIdV1(id.0)
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Deprecated: Legacy V1 prompt metadata format, used only for migrating data from old databases. Use `PromptMetadata` instead.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct PromptMetadataV1 {

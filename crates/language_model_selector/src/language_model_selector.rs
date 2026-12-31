@@ -316,6 +316,7 @@ enum LanguageModelPickerEntry {
 
 struct ModelMatcher {
     models: Vec<ModelInfo>,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     fg_executor: ForegroundExecutor,
     bg_executor: BackgroundExecutor,
     candidates: Arc<Vec<StringMatchCandidate>>,
@@ -337,7 +338,7 @@ impl ModelMatcher {
     }
 
     pub fn fuzzy_search(&self, query: &str) -> Vec<ModelInfo> {
-        let mut matches = self.fg_executor.block_on(match_strings(
+        let matches = match_strings(
             self.candidates.clone(),
             query,
             false,
@@ -345,7 +346,11 @@ impl ModelMatcher {
             100,
             Default::default(),
             self.bg_executor.clone(),
-        ));
+        );
+        #[cfg(not(target_family = "wasm"))]
+        let mut matches = self.fg_executor.block_on(matches);
+        #[cfg(target_family = "wasm")]
+        let mut matches = util::web_executor::run(matches);
 
         let sorting_key = |mat: &StringMatch| {
             let candidate = &self.candidates[mat.candidate_id];

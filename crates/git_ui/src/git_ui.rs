@@ -50,6 +50,7 @@ pub mod git_graph;
 pub mod git_panel;
 mod git_panel_settings;
 pub mod git_picker;
+#[cfg(not(target_family = "wasm"))]
 mod git_runtime_diagnostics;
 mod git_timestamp;
 pub mod multi_diff_view;

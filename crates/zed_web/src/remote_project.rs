@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result, anyhow};
 use askpass::EncryptedPassword;
 use futures::channel::oneshot;
 use gpui::{AsyncApp, Entity, Task};
-use project::{Project, Worktree};
+use project::Project;
 use release_channel::ReleaseChannel;
 use remote::{
     ConnectionIdentifier, RemoteClient, RemoteClientDelegate, RemoteConnectionOptions,
@@ -21,7 +21,7 @@ pub async fn open(
     workspace_path: &str,
     app_state: &AppState,
     cx: &mut AsyncApp,
-) -> Result<(Entity<Project>, Entity<Worktree>)> {
+) -> Result<Entity<Project>> {
     let options = RemoteConnectionOptions::Web(WebConnectionOptions {
         url: web_transport::same_origin_url("/ws/rpc")?,
         session_id: uuid::Uuid::new_v4().to_string(),
@@ -57,12 +57,12 @@ pub async fn open(
             cx,
         )
     });
-    let worktree = project
+    project
         .update(cx, |project, cx| {
             project.create_worktree(workspace_path, true, cx)
         })
         .await?;
-    Ok((project, worktree))
+    Ok(project)
 }
 
 /// `zed_web_server` provides the remote server, and has authenticated this page.

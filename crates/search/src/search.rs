@@ -1,3 +1,6 @@
+#[cfg(target_family = "wasm")]
+extern crate web_smol as smol;
+
 use bitflags::bitflags;
 pub use buffer_search::BufferSearchBar;
 pub use editor::HighlightKey;

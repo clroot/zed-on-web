@@ -3,6 +3,8 @@ use gpui::{App, Context, Entity, SharedString};
 use language::Buffer;
 use notifications::status_toast::StatusToast;
 use proto::RpcError;
+#[cfg(not(target_family = "wasm"))]
+use terminal::strip_ansi_text;
 use ui::prelude::*;
 use workspace::Workspace;
 
@@ -15,7 +17,7 @@ pub fn open_output(
 ) {
     let operation = operation.into();
 
-    let plain_text = terminal::strip_ansi_text(output.as_bytes());
+    let plain_text = strip_ansi_text(output.as_bytes());
 
     let buffer = cx.new(|cx| Buffer::local(plain_text.as_str(), cx));
     buffer.update(cx, |buffer, cx| {
@@ -31,6 +33,40 @@ pub fn open_output(
     });
 
     workspace.add_item_to_center(Box::new(editor), window, cx);
+}
+
+/// Does the same as `terminal::strip_ansi_text`. The `terminal` crate needs a PTY to build.
+#[cfg(target_family = "wasm")]
+fn strip_ansi_text(input: &[u8]) -> String {
+    #[derive(Default)]
+    struct PlainTextHandler {
+        text: String,
+        line_start: usize,
+    }
+
+    impl vte::ansi::Handler for PlainTextHandler {
+        fn input(&mut self, character: char) {
+            self.text.push(character);
+        }
+
+        fn linefeed(&mut self) {
+            self.text.push('\n');
+            self.line_start = self.text.len();
+        }
+
+        fn carriage_return(&mut self) {
+            self.text.truncate(self.line_start);
+        }
+
+        fn put_tab(&mut self, count: u16) {
+            self.text
+                .extend(std::iter::repeat_n('\t', usize::from(count)));
+        }
+    }
+
+    let mut handler = PlainTextHandler::default();
+    vte::ansi::Processor::<vte::ansi::StdSyncHandler>::default().advance(&mut handler, input);
+    handler.text
 }
 
 fn is_non_fast_forward_error(error_message: &str) -> bool {

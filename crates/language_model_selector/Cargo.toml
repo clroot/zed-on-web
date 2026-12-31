@@ -19,6 +19,7 @@ collections.workspace = true
 fs.workspace = true
 fuzzy.workspace = true
 gpui.workspace = true
+util.workspace = true
 language_model.workspace = true
 ordered-float.workspace = true
 picker.workspace = true
