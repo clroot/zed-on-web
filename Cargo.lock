@@ -19475,7 +19475,13 @@ dependencies = [
  "http 0.2.12",
  "http-body 0.4.6",
  "http-range-header",
+ "httpdate",
+ "mime",
+ "mime_guess",
+ "percent-encoding",
  "pin-project-lite",
+ "tokio",
+ "tokio-util",
  "tower-layer",
  "tower-service",
  "tracing",
@@ -23579,6 +23585,33 @@ name = "zed_test_extension"
 version = "0.1.0"
 dependencies = [
  "zed_extension_api 0.8.0",
+]
+
+[[package]]
+name = "zed_web"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "gpui_platform_web",
+ "js-sys",
+ "log",
+ "unicode-segmentation",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "zed_web_server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "env_logger 0.11.8",
+ "log",
+ "tokio",
+ "tower-http 0.4.4",
 ]
 
 [[package]]

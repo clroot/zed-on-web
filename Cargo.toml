@@ -236,6 +236,8 @@ members = [
     "crates/zed_actions",
     "crates/zed_credentials_provider",
     "crates/zed_env_vars",
+    "crates/zed_web",
+    "crates/zed_web_server",
     "crates/zeta_prompt",
     "crates/zlog",
     "crates/zlog_settings",

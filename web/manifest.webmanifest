@@ -1,0 +1,9 @@
+{
+  "name": "zed-on-web",
+  "short_name": "zed-on-web",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#282c33",
+  "theme_color": "#282c33"
+}

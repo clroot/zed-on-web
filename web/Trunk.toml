@@ -1,0 +1,8 @@
+[build]
+target = "index.html"
+dist = "dist"
+# The default preload fetches the Wasm module a second time before wasm-bindgen does.
+pattern_preload = ""
+
+[serve]
+headers = { "Cross-Origin-Opener-Policy" = "same-origin", "Cross-Origin-Embedder-Policy" = "require-corp" }
