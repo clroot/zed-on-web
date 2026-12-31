@@ -5,11 +5,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
 
 use util::paths::SanitizedPath;
+#[cfg(not(target_family = "wasm"))]
 pub use util::paths::home_dir;
 use util::rel_path::RelPath;
 
 /// A default editorconfig file name to use when resolving project settings.
 pub const EDITORCONFIG_NAME: &str = ".editorconfig";
+
+/// Browsers have no home directory, so paths are rooted in the virtual file system instead.
+#[cfg(target_family = "wasm")]
+pub fn home_dir() -> &'static PathBuf {
+    static HOME_DIR: LazyLock<PathBuf> = LazyLock::new(|| PathBuf::from("/"));
+    &HOME_DIR
+}
 
 /// The application name, used to derive platform-specific data, config, cache,
 /// and state directory paths.
@@ -180,6 +188,11 @@ pub fn state_dir() -> &'static PathBuf {
                 dirs::state_dir().expect("failed to determine XDG_STATE_HOME directory")
             }
             .join(APP_NAME_LOWERCASE);
+        } else if cfg!(target_family = "wasm") {
+            return home_dir()
+                .join(".local")
+                .join("state")
+                .join(APP_NAME_LOWERCASE);
         } else {
             // Windows
             return dirs::data_local_dir()

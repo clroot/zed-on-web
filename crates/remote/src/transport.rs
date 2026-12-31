@@ -12,6 +12,7 @@ use futures::{
 };
 use gpui::{AppContext as _, AsyncApp, Task};
 use rpc::proto::Envelope;
+#[cfg(not(target_family = "wasm"))]
 use util::command::Child;
 
 pub mod docker;
@@ -145,6 +146,7 @@ fn parse_home_dir(output: &str) -> Option<String> {
     (home_dir.starts_with('/') && !home_dir.contains('\u{FFFD}')).then(|| home_dir.to_owned())
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn handle_rpc_messages_over_child_process_stdio(
     mut remote_proxy_process: Child,
     incoming_tx: UnboundedSender<Envelope>,
@@ -258,7 +260,10 @@ fn handle_rpc_messages_over_child_process_stdio(
     })
 }
 
-#[cfg(any(debug_assertions, feature = "build-remote-server-binary"))]
+#[cfg(all(
+    not(target_family = "wasm"),
+    any(debug_assertions, feature = "build-remote-server-binary")
+))]
 async fn build_remote_server_from_source(
     platform: &crate::RemotePlatform,
     delegate: &dyn crate::RemoteClientDelegate,
@@ -532,7 +537,10 @@ async fn build_remote_server_from_source(
     Ok(Some(path))
 }
 
-#[cfg(any(debug_assertions, feature = "build-remote-server-binary"))]
+#[cfg(all(
+    not(target_family = "wasm"),
+    any(debug_assertions, feature = "build-remote-server-binary")
+))]
 async fn which(
     binary_name: impl AsRef<str>,
     cx: &mut AsyncApp,

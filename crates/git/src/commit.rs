@@ -1,6 +1,8 @@
+#[cfg(not(target_family = "wasm"))]
+use crate::repository::GitBinary;
 use crate::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, Oid, parse_git_remote_url,
-    repository::GitBinary, status::StatusCode,
+    status::StatusCode,
 };
 use anyhow::{Context as _, Result};
 use collections::{HashMap, HashSet};
@@ -48,6 +50,7 @@ impl ParsedCommitMessage {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) async fn get_messages(git: &GitBinary, shas: &[Oid]) -> Result<HashMap<Oid, String>> {
     if shas.is_empty() {
         return Ok(HashMap::default());
@@ -78,6 +81,7 @@ pub(crate) async fn get_messages(git: &GitBinary, shas: &[Oid]) -> Result<HashMa
         .collect::<HashMap<Oid, String>>())
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) async fn get_tag_names(
     git: &GitBinary,
     shas: &[Oid],
@@ -132,6 +136,7 @@ fn parse_tag_names(output: &str, shas: &[Oid]) -> HashMap<Oid, Vec<String>> {
     result
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn get_messages_impl(git: &GitBinary, shas: &[Oid]) -> Result<Vec<String>> {
     const MARKER: &str = "<MARKER>";
     let output = git

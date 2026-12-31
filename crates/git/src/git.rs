@@ -1,7 +1,11 @@
+#[cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 pub mod blame;
+#[cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 pub mod commit;
 mod hosting_provider;
 mod remote;
+// The parsers of git's output have no caller without a git binary to run.
+#[cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 pub mod repository;
 pub mod stash;
 pub mod status;

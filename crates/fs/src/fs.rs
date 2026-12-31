@@ -1,11 +1,19 @@
+#![cfg_attr(target_family = "wasm", allow(unused_imports))]
+
+#[cfg(not(target_family = "wasm"))]
 pub mod fs_watcher;
+#[cfg(not(target_family = "wasm"))]
 mod git_clone_progress;
+#[cfg(any(test, target_family = "wasm"))]
+mod web_fs;
+
+#[cfg(any(test, target_family = "wasm"))]
+pub use web_fs::WebFs;
 
 use parking_lot::Mutex;
 use slotmap::{KeyData, SlotMap};
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::time::Instant;
 use util::maybe;
 
 use anyhow::{Context as _, Result};
@@ -17,6 +25,7 @@ use gpui::ReadGlobal as _;
 use gpui::SharedString;
 #[cfg(unix)]
 use std::ffi::CString;
+#[cfg(not(target_family = "wasm"))]
 use util::command::{Stdio, new_command};
 
 #[cfg(unix)]
@@ -30,13 +39,17 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 use std::mem::MaybeUninit;
 
+#[cfg(not(target_family = "wasm"))]
 use async_tar::Archive;
 use futures::{AsyncRead, FutureExt as _, Stream, StreamExt, future::BoxFuture};
-use git::repository::{GitRepository, RealGitRepository, untrusted_git_command};
+use git::repository::GitRepository;
+#[cfg(not(target_family = "wasm"))]
+use git::repository::{RealGitRepository, untrusted_git_command};
 #[cfg(windows)]
 use is_executable::IsExecutable;
 use rope::Rope;
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_family = "wasm"))]
 use smol::io::AsyncWriteExt;
 #[cfg(feature = "test-support")]
 use std::path::Component;
@@ -47,8 +60,10 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+#[cfg(not(target_family = "wasm"))]
 use tempfile::TempDir;
 use text::LineEnding;
+use web_time::Instant;
 
 #[cfg(feature = "test-support")]
 mod fake_git_repo;
@@ -110,6 +125,7 @@ pub trait Fs: Send + Sync {
         path: &Path,
         content: Pin<&mut (dyn AsyncRead + Send)>,
     ) -> Result<()>;
+    #[cfg(not(target_family = "wasm"))]
     async fn extract_tar_file(
         &self,
         path: &Path,
@@ -181,6 +197,7 @@ pub trait Fs: Send + Sync {
     }
 
     /// Records raw local watcher notifications until the returned recording is dropped.
+    #[cfg(not(target_family = "wasm"))]
     fn record_watcher_diagnostics(&self) -> Option<fs_watcher::WatchRecording> {
         None
     }
@@ -241,6 +258,7 @@ pub trait Fs: Send + Sync {
 /// Represents a file or directory that has been moved to the system trash,
 /// retaining enough information to restore it to its original location.
 #[derive(Clone, PartialEq, Debug)]
+#[cfg(not(target_family = "wasm"))]
 struct TrashedEntry {
     /// Platform-specific identifier for the file/directory in the trash.
     ///
@@ -254,6 +272,7 @@ struct TrashedEntry {
     pub original_parent: PathBuf,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl From<trash::TrashItem> for TrashedEntry {
     fn from(item: trash::TrashItem) -> Self {
         Self {
@@ -264,6 +283,7 @@ impl From<trash::TrashItem> for TrashedEntry {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl TrashedEntry {
     fn into_trash_item(self) -> trash::TrashItem {
         trash::TrashItem {
@@ -292,6 +312,7 @@ pub enum TrashRestoreError {
     Unknown { description: String },
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl From<trash::Error> for TrashRestoreError {
     fn from(err: trash::Error) -> Self {
         match err {
@@ -416,11 +437,13 @@ pub enum JobEvent {
 pub type JobEventSender = futures::channel::mpsc::UnboundedSender<JobEvent>;
 pub type JobEventReceiver = futures::channel::mpsc::UnboundedReceiver<JobEvent>;
 
+#[cfg(not(target_family = "wasm"))]
 struct JobTracker {
     id: JobId,
     subscribers: Arc<Mutex<Vec<JobEventSender>>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl JobTracker {
     fn new(info: JobInfo, subscribers: Arc<Mutex<Vec<JobEventSender>>>) -> Self {
         let id = info.id;
@@ -448,6 +471,7 @@ impl JobTracker {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for JobTracker {
     fn drop(&mut self) {
         let mut subs = self.subscribers.lock();
@@ -510,6 +534,7 @@ impl TrashId {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub struct RealFs {
     this: std::sync::Weak<Self>,
     bundled_git_binary_path: Option<PathBuf>,
@@ -526,6 +551,7 @@ pub trait FileHandle: Send + Sync + std::fmt::Debug {
     fn current_path(&self, fs: &Arc<dyn Fs>) -> Result<PathBuf>;
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl FileHandle for std::fs::File {
     #[cfg(target_os = "macos")]
     fn current_path(&self, _: &Arc<dyn Fs>) -> Result<PathBuf> {
@@ -618,9 +644,12 @@ impl FileHandle for std::fs::File {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 const FILE_LOCK_INITIAL_RETRY_DELAY: Duration = Duration::from_millis(5);
+#[cfg(not(target_family = "wasm"))]
 const FILE_LOCK_MAX_RETRY_DELAY: Duration = Duration::from_millis(250);
 
+#[cfg(not(target_family = "wasm"))]
 impl RealFs {
     pub fn new(git_binary_path: Option<PathBuf>, executor: BackgroundExecutor) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
@@ -825,7 +854,7 @@ fn read_dir_entries(path: PathBuf) -> Result<impl Send + Iterator<Item = Result<
     }))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, target_family = "wasm")))]
 fn read_dir_entries(path: PathBuf) -> Result<impl Send + Iterator<Item = Result<PathBuf>>> {
     let entries =
         std::fs::read_dir(&path).with_context(|| format!("failed to open directory {path:?}"))?;
@@ -837,6 +866,7 @@ fn read_dir_entries(path: PathBuf) -> Result<impl Send + Iterator<Item = Result<
 }
 
 #[async_trait::async_trait]
+#[cfg(not(target_family = "wasm"))]
 impl Fs for RealFs {
     async fn create_dir(&self, path: &Path) -> Result<()> {
         Ok(smol::fs::create_dir_all(path).await?)

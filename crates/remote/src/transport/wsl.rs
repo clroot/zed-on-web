@@ -12,6 +12,7 @@ use gpui::{App, AppContext as _, AsyncApp, Task};
 use release_channel::{AppVersion, ReleaseChannel};
 use rpc::proto::Envelope;
 use semver::Version;
+#[cfg(not(target_family = "wasm"))]
 use smol::{
     fs,
     io::{self, AsyncWriteExt as _},
@@ -24,12 +25,12 @@ use std::{
     time::Instant,
 };
 
+#[cfg(not(target_family = "wasm"))]
+use util::{command::Stdio, shell_builder::ShellBuilder};
 use util::{
-    command::Stdio,
     paths::{PathStyle, RemotePathBuf},
     rel_path::RelPath,
     shell::{Shell, ShellKind},
-    shell_builder::ShellBuilder,
 };
 
 #[derive(
@@ -50,6 +51,7 @@ impl From<settings_content::WslConnection> for WslConnectionOptions {
 }
 
 #[derive(Debug)]
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct WslRemoteConnection {
     remote_binary_path: Option<Arc<RelPath>>,
     platform: RemotePlatform,
@@ -62,6 +64,7 @@ pub(crate) struct WslRemoteConnection {
     connection_options: WslConnectionOptions,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl WslRemoteConnection {
     pub(crate) async fn new(
         connection_options: WslConnectionOptions,
@@ -468,6 +471,7 @@ impl WslRemoteConnection {
 }
 
 #[async_trait(?Send)]
+#[cfg(not(target_family = "wasm"))]
 impl RemoteConnection for WslRemoteConnection {
     fn start_proxy(
         &self,
@@ -720,6 +724,7 @@ impl RemoteConnection for WslRemoteConnection {
 
 /// `wslpath` is a executable available in WSL, it's a linux binary.
 /// So it doesn't support Windows style paths.
+#[cfg(not(target_family = "wasm"))]
 async fn sanitize_path(path: &Path) -> Result<String> {
     let path = smol::fs::canonicalize(path)
         .await
@@ -730,6 +735,7 @@ async fn sanitize_path(path: &Path) -> Result<String> {
     Ok(sanitized.replace('\\', "/"))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn run_wsl_command_with_output_impl(
     options: &WslConnectionOptions,
     program: &str,
@@ -748,6 +754,7 @@ fn run_wsl_command_with_output_impl(
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl WslConnectionOptions {
     pub fn abs_windows_path_to_wsl_path(
         &self,
@@ -761,6 +768,7 @@ impl WslConnectionOptions {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn windows_path_to_wsl_path_impl(
     options: &WslConnectionOptions,
     source: &Path,
@@ -785,6 +793,7 @@ pub fn wsl_path_to_windows_path(
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn run_wsl_command_impl(
     mut command: util::command::Command,
 ) -> impl Future<Output = Result<String>> {
@@ -809,6 +818,7 @@ fn run_wsl_command_impl(
 /// Creates a new `wsl.exe` command that runs the given program with the given arguments.
 ///
 /// If `exec` is true, the command will be executed in the WSL environment without spawning a new shell.
+#[cfg(not(target_family = "wasm"))]
 fn wsl_command_impl(
     options: &WslConnectionOptions,
     program: &str,

@@ -170,63 +170,11 @@ impl RemoteBuffer {
             return Ok(());
         }
         let new_text = LineEnding::normalize_arc(Arc::from(new_text));
-        let full_range = self.full_range(&range)?;
-
-        // `Buffer::edit` would return the operation, but it also reads the system clock for its
-        // undo history, which panics in browsers.
-        let edited = self.buffer.snapshot_with_edits([(range, new_text.clone())]);
-        let replica_id = self.buffer.replica_id();
-        let operation = EditOperation {
-            timestamp: Lamport {
-                replica_id,
-                value: edited.snapshot.version().get(replica_id),
-            },
-            version: edited.base_version.clone(),
-            ranges: vec![full_range],
-            new_text: vec![new_text],
-        };
-        self.buffer.fast_forward(edited);
-        self.pending_operations
-            .push(serialize_edit_operation(&operation));
+        if let Operation::Edit(operation) = self.buffer.edit([(range, new_text)]) {
+            self.pending_operations
+                .push(serialize_edit_operation(&operation));
+        }
         Ok(())
-    }
-
-    /// Operations address text by offsets that also count deleted text.
-    fn full_range(&self, range: &Range<usize>) -> Result<Range<FullOffset>> {
-        let start = range.start + self.deleted_len_before(range.start)?;
-        if range.is_empty() {
-            return Ok(FullOffset(start)..FullOffset(start));
-        }
-        // Ends right after the last character, and thus before any deleted text that follows it.
-        let last_character_len = self
-            .buffer
-            .reversed_chars_for_range(range.clone())
-            .next()
-            .context("a non-empty range has a last character")?
-            .len_utf8();
-        let end = range.end + self.deleted_len_before(range.end - last_character_len)?;
-        Ok(FullOffset(start)..FullOffset(end))
-    }
-
-    /// The buffer only exposes its deleted text as a whole. Deleting a marker at `offset` from a
-    /// throwaway copy shows where in that text the offset lies.
-    fn deleted_len_before(&self, offset: usize) -> Result<usize> {
-        let deleted_text = self.buffer.deleted_text();
-        if deleted_text.is_empty() {
-            return Ok(0);
-        }
-        let marker = ('\u{e000}'..='\u{10fffd}')
-            .find(|character| !deleted_text.contains(*character))
-            .context("the deleted text uses every private character")?;
-        let mut branch = self.buffer.branch();
-        let edited = branch.snapshot_with_edits([(offset..offset, marker.to_string())]);
-        branch.fast_forward(edited);
-        let edited = branch.snapshot_with_edits([(offset..offset + marker.len_utf8(), "")]);
-        edited
-            .snapshot
-            .deleted_text()
-            .find(marker)
-            .context("the marker is missing from the deleted text")
     }
 }
 

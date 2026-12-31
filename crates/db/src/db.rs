@@ -1,30 +1,45 @@
+#[cfg_attr(target_family = "wasm", path = "web_kvp.rs")]
 pub mod kvp;
+#[cfg(not(target_family = "wasm"))]
 pub mod query;
+#[cfg(target_family = "wasm")]
+#[path = "web_sqlez.rs"]
+pub mod sqlez;
 
 // Re-export
 pub use anyhow;
+#[cfg(not(target_family = "wasm"))]
 use anyhow::Context as _;
 pub use gpui;
 use gpui::{App, AppContext, Global};
 pub use indoc::indoc;
 pub use inventory;
 pub use paths::database_dir;
+#[cfg(not(target_family = "wasm"))]
 pub use sqlez;
+#[cfg(not(target_family = "wasm"))]
 pub use sqlez_macros;
 pub use uuid;
 
 pub use release_channel::RELEASE_CHANNEL;
 use release_channel::ReleaseChannel;
+#[cfg(not(target_family = "wasm"))]
 use sqlez::domain::Migrator;
+#[cfg(not(target_family = "wasm"))]
 use sqlez::migrations::UnknownMigrationsError;
 use sqlez::thread_safe_connection::ThreadSafeConnection;
+#[cfg(not(target_family = "wasm"))]
 use sqlez_macros::sql;
+#[cfg(not(target_family = "wasm"))]
 use std::fs::create_dir_all;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{LazyLock, atomic::Ordering};
-use util::{ResultExt, maybe};
+use util::ResultExt;
+#[cfg(not(target_family = "wasm"))]
+use util::maybe;
+#[cfg(not(target_family = "wasm"))]
 use zed_env_vars::ZED_STATELESS;
 
 /// A migration registered via `static_connection!` and collected at link time.
@@ -44,8 +59,10 @@ pub struct AppDatabase(pub ThreadSafeConnection);
 impl Global for AppDatabase {}
 
 /// Migrator that runs all inventory-registered domain migrations.
+#[cfg(not(target_family = "wasm"))]
 pub struct AppMigrator;
 
+#[cfg(not(target_family = "wasm"))]
 impl Migrator for AppMigrator {
     fn migrate(connection: &sqlez::connection::Connection) -> anyhow::Result<()> {
         let registrations: Vec<&DomainMigration> = inventory::iter::<DomainMigration>().collect();
@@ -61,10 +78,17 @@ impl Migrator for AppMigrator {
 impl AppDatabase {
     /// Opens the production database and runs all inventory-registered
     /// migrations in dependency order.
+    #[cfg(not(target_family = "wasm"))]
     pub fn new() -> Self {
         let db_dir = database_dir();
         let connection = gpui::block_on(open_db::<AppMigrator>(db_dir, *RELEASE_CHANNEL));
         Self(connection)
+    }
+
+    /// Creates an empty in-memory database, because browsers have no SQLite.
+    #[cfg(target_family = "wasm")]
+    pub fn new() -> Self {
+        Self(ThreadSafeConnection::default())
     }
 
     /// Creates a new in-memory database with a unique name and runs all
@@ -91,6 +115,7 @@ impl AppDatabase {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn topological_sort<'a>(registrations: &[&'a DomainMigration]) -> Vec<&'a DomainMigration> {
     let mut sorted: Vec<&DomainMigration> = Vec::new();
     let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
@@ -123,10 +148,12 @@ fn topological_sort<'a>(registrations: &[&'a DomainMigration]) -> Vec<&'a Domain
 #[cfg(any(test, feature = "test-support"))]
 static TEST_APP_DATABASE: LazyLock<AppDatabase> = LazyLock::new(AppDatabase::test_new);
 
+#[cfg(not(target_family = "wasm"))]
 const CONNECTION_INITIALIZE_QUERY: &str = sql!(
     PRAGMA foreign_keys=TRUE;
 );
 
+#[cfg(not(target_family = "wasm"))]
 const DB_INITIALIZE_QUERY: &str = sql!(
     PRAGMA journal_mode=WAL;
     PRAGMA busy_timeout=500;
@@ -134,6 +161,7 @@ const DB_INITIALIZE_QUERY: &str = sql!(
     PRAGMA synchronous=NORMAL;
 );
 
+#[cfg(not(target_family = "wasm"))]
 const FALLBACK_DB_NAME: &str = "FALLBACK_MEMORY_DB";
 
 const DB_FILE_NAME: &str = "db.sqlite";
@@ -201,6 +229,7 @@ pub fn db_path(db_dir: &Path, scope: impl DbScope) -> PathBuf {
 /// This will retry a couple times if there are failures. If opening fails once, the db directory
 /// is moved to a backup folder and a new one is created. If that fails, a shared in memory db is created.
 /// In either case, static variables are set so that the user can be notified.
+#[cfg(not(target_family = "wasm"))]
 pub async fn open_db<M: Migrator + 'static>(
     db_dir: &Path,
     scope: impl DbScope,
@@ -233,6 +262,7 @@ pub async fn open_db<M: Migrator + 'static>(
     open_fallback_db::<M>().await
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn open_main_db<M: Migrator>(db_path: &Path, shared: bool) -> Option<ThreadSafeConnection> {
     log::trace!("Opening database {}", db_path.display());
     ThreadSafeConnection::builder::<M>(db_path.to_string_lossy().as_ref(), true)
@@ -249,6 +279,7 @@ async fn open_main_db<M: Migrator>(db_path: &Path, shared: bool) -> Option<Threa
         .log_err()
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn open_fallback_db<M: Migrator>() -> ThreadSafeConnection {
     log::warn!("Opening fallback in-memory database");
     ThreadSafeConnection::builder::<M>(FALLBACK_DB_NAME, false)

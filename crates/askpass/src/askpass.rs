@@ -2,29 +2,39 @@ mod encrypted_password;
 
 pub use encrypted_password::{EncryptedPassword, IKnowWhatIAmDoingAndIHaveReadTheDocs};
 
+#[cfg(not(target_family = "wasm"))]
 use net::async_net::UnixListener;
+#[cfg(not(target_family = "wasm"))]
 use smol::lock::Mutex;
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_family = "wasm")))]
 use util::fs::make_file_executable;
 
+#[cfg(not(target_family = "wasm"))]
 use std::ffi::OsStr;
+#[cfg(not(target_family = "wasm"))]
 use std::ops::ControlFlow;
+#[cfg(not(target_family = "wasm"))]
 use std::sync::Arc;
 use std::sync::OnceLock;
+#[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 
+#[cfg(not(target_family = "wasm"))]
 use anyhow::{Context as _, Result};
 use futures::channel::{mpsc, oneshot};
+#[cfg(not(target_family = "wasm"))]
 use futures::{
-    AsyncBufReadExt as _, AsyncWriteExt as _, FutureExt as _, SinkExt, StreamExt, io::BufReader,
-    select_biased,
+    AsyncBufReadExt as _, AsyncWriteExt as _, FutureExt as _, io::BufReader, select_biased,
 };
+use futures::{SinkExt, StreamExt};
 use gpui::{AsyncApp, BackgroundExecutor, Task};
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_family = "wasm")))]
 use smol::fs;
-use util::{ResultExt as _, debug_panic, maybe};
+use util::debug_panic;
+#[cfg(not(target_family = "wasm"))]
+use util::{ResultExt as _, maybe};
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_family = "wasm")))]
 use util::{paths::PathExt, shell::ShellKind};
 
 /// Path to the program used for askpass
@@ -106,6 +116,7 @@ impl AskPassDelegate {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub struct AskPassSession {
     #[cfg(target_os = "windows")]
     secret: std::sync::Arc<std::sync::Mutex<Option<EncryptedPassword>>>,
@@ -115,12 +126,13 @@ pub struct AskPassSession {
     executor: BackgroundExecutor,
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_family = "wasm")))]
 const ASKPASS_SCRIPT_NAME: &str = "askpass.sh";
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_family = "wasm")))]
 const GPG_WRAPPER_SCRIPT_NAME: &str = "gpg-wrapper.sh";
 
+#[cfg(not(target_family = "wasm"))]
 impl AskPassSession {
     /// This will create a new AskPassSession.
     /// You must retain this session until the master process exits.
@@ -250,6 +262,7 @@ impl AskPassSession {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub struct PasswordProxy {
     _task: Task<()>,
     /// On Unix: path to the generated .sh askpass script (set as SSH_ASKPASS).
@@ -263,6 +276,7 @@ pub struct PasswordProxy {
     askpass_socket_path: std::path::PathBuf,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl PasswordProxy {
     pub async fn new(
         mut get_password: Box<
@@ -412,6 +426,7 @@ impl PasswordProxy {
 }
 
 /// Runs Zed in netcat mode for use in askpass.
+#[cfg(not(target_family = "wasm"))]
 pub fn main(socket: &str) {
     use std::io::{self, Read};
     use std::process::exit;
@@ -426,11 +441,13 @@ pub fn main(socket: &str) {
 }
 
 /// Runs Zed in askpass mode using prompts passed as arguments.
+#[cfg(not(target_family = "wasm"))]
 pub fn main_from_args(socket: &str, args: impl IntoIterator<Item = String>) {
     let prompt = args.into_iter().collect::<Vec<_>>().join("\0");
     connect_and_write_prompt(socket, prompt.into_bytes())
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn connect_and_write_prompt(socket: &str, mut buffer: Vec<u8>) {
     use net::UnixStream;
     use std::io::{self, Read, Write};
@@ -477,7 +494,7 @@ pub fn set_askpass_program(path: std::path::PathBuf) {
 
 /// Generates the Unix shell askpass script.
 /// Not used on Windows — cli.exe is invoked directly as SSH_ASKPASS.
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_family = "wasm")))]
 fn generate_askpass_script(
     askpass_program: &std::path::Path,
     askpass_socket: &std::path::Path,
@@ -502,7 +519,7 @@ fn generate_askpass_script(
 }
 
 #[inline]
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_family = "wasm")))]
 fn generate_gpg_wrapper_script(
     askpass_program: &std::path::Path,
     askpass_socket: &std::path::Path,
@@ -611,7 +628,7 @@ printf '%s\n' "$passphrase" |
 
 /// Finds the real `gpg` (or `gpg2`) executable on `PATH`.
 #[inline]
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_family = "wasm")))]
 fn find_gpg_program() -> Option<std::path::PathBuf> {
     ["gpg", "gpg2"]
         .into_iter()

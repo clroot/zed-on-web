@@ -1,15 +1,15 @@
 #[cfg(any(test, feature = "test-support"))]
 use crate::transport::mock::ConnectGuard;
+#[cfg(not(target_family = "wasm"))]
+use crate::transport::{
+    docker::DockerExecConnection, ssh::SshRemoteConnection, wsl::WslRemoteConnection,
+};
 use crate::{
     RemoteConnectionIdentity, SshConnectionOptions,
     command::RemoteCommand,
     protocol::MessageId,
     proxy::ProxyLaunchError,
-    transport::{
-        docker::{DockerConnectionOptions, DockerExecConnection},
-        ssh::SshRemoteConnection,
-        wsl::{WslConnectionOptions, WslRemoteConnection},
-    },
+    transport::{docker::DockerConnectionOptions, wsl::WslConnectionOptions},
 };
 use anyhow::{Context as _, Result, anyhow};
 use askpass::EncryptedPassword;
@@ -48,12 +48,13 @@ use std::{
         Arc, Weak,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 use util::{
     ResultExt,
     paths::{PathStyle, RemotePathBuf},
 };
+use web_time::Instant;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RemoteOs {
@@ -1491,20 +1492,33 @@ impl ConnectionPool {
                 let delegate = delegate.clone();
                 async move |cx| {
                     let connection = match opts.clone() {
+                        #[cfg(not(target_family = "wasm"))]
                         RemoteConnectionOptions::Ssh(opts) => {
                             SshRemoteConnection::new(opts, known_os, delegate, cx)
                                 .await
                                 .map(|connection| Arc::new(connection) as Arc<dyn RemoteConnection>)
                         }
+                        #[cfg(not(target_family = "wasm"))]
                         RemoteConnectionOptions::Wsl(opts) => {
                             WslRemoteConnection::new(opts, delegate, cx)
                                 .await
                                 .map(|connection| Arc::new(connection) as Arc<dyn RemoteConnection>)
                         }
+                        #[cfg(not(target_family = "wasm"))]
                         RemoteConnectionOptions::Docker(opts) => {
                             DockerExecConnection::new(opts, delegate, cx)
                                 .await
                                 .map(|connection| Arc::new(connection) as Arc<dyn RemoteConnection>)
+                        }
+                        #[cfg(target_family = "wasm")]
+                        RemoteConnectionOptions::Ssh(_)
+                        | RemoteConnectionOptions::Wsl(_)
+                        | RemoteConnectionOptions::Docker(_) => {
+                            drop((known_os, delegate));
+                            Err(anyhow!(
+                                "Browsers cannot start {} connections",
+                                opts.connection_type()
+                            ))
                         }
                         #[cfg(any(test, feature = "test-support"))]
                         RemoteConnectionOptions::Mock(opts) => match cx.update(|cx| {
@@ -2233,7 +2247,7 @@ impl ChannelClient {
     }
 
     async fn ping(&self, timeout: Duration) -> Result<()> {
-        smol::future::or(
+        futures_lite::future::or(
             async {
                 self.request(proto::Ping {}).await?;
                 Ok(())

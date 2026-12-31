@@ -22,6 +22,7 @@ use release_channel::{AppVersion, ReleaseChannel};
 use rpc::proto::Envelope;
 use semver::Version;
 pub use settings_content::SshPortForwardOption;
+#[cfg(not(target_family = "wasm"))]
 use smol::fs;
 use std::{
     borrow::Cow,
@@ -34,7 +35,9 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[cfg(not(target_family = "wasm"))]
 use tempfile::TempDir;
+#[cfg(not(target_family = "wasm"))]
 use util::command::{Child, Command, Stdio};
 use util::{
     paths::{PathStyle, RemotePathBuf},
@@ -45,6 +48,7 @@ use util::{
 /// How long to wait for SSH to connect when no askpass prompt has opened.
 const SSH_CONNECTION_PROMPT_TIMEOUT: Duration = Duration::from_secs(17);
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct SshRemoteConnection {
     socket: SshSocket,
     master_process: Mutex<Option<MasterProcess>>,
@@ -196,6 +200,7 @@ impl From<settings_content::SshConnection> for SshConnectionOptions {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct SshSocket {
     connection_options: SshConnectionOptions,
     #[cfg(not(windows))]
@@ -325,6 +330,7 @@ impl RemoteEnvironment {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct MasterProcess {
     #[cfg(not(windows))]
     process: Child,
@@ -333,7 +339,7 @@ struct MasterProcess {
     process: util::process::Child,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_family = "wasm")))]
 impl MasterProcess {
     pub fn new(
         askpass_script_path: &std::ffi::OsStr,
@@ -444,12 +450,14 @@ impl MasterProcess {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl AsRef<Child> for MasterProcess {
     fn as_ref(&self) -> &Child {
         &self.process
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl AsMut<Child> for MasterProcess {
     fn as_mut(&mut self) -> &mut Child {
         &mut self.process
@@ -457,6 +465,7 @@ impl AsMut<Child> for MasterProcess {
 }
 
 #[async_trait(?Send)]
+#[cfg(not(target_family = "wasm"))]
 impl RemoteConnection for SshRemoteConnection {
     async fn kill(&self) -> Result<()> {
         self.killed.store(true, Ordering::Release);
@@ -791,7 +800,7 @@ impl RemoteConnection for SshRemoteConnection {
 
 /// Check if the user already has an active SSH ControlMaster session for the
 /// given destination. See: https://github.com/zed-industries/zed/issues/45271
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_family = "wasm")))]
 async fn find_existing_control_master(
     connection_options: &SshConnectionOptions,
 ) -> Option<PathBuf> {
@@ -869,6 +878,7 @@ async fn find_existing_control_master(
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl SshRemoteConnection {
     pub(crate) async fn new(
         connection_options: SshConnectionOptions,
@@ -1562,6 +1572,7 @@ impl SshRemoteConnection {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl SshSocket {
     #[cfg(not(windows))]
     async fn new(options: SshConnectionOptions, socket_path: PathBuf) -> Result<Self> {
@@ -1853,6 +1864,7 @@ fn server_binary_responded(version_output: Result<String>) -> bool {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn command_output(mut command: Command, input: Option<&[u8]>) -> Result<String> {
     let (output, write_result) = if let Some(input) = input {
         let mut child = command.kill_on_drop(true).spawn()?;
@@ -1880,6 +1892,7 @@ async fn command_output(mut command: Command, input: Option<&[u8]>) -> Result<St
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn probe_environment_posix(
     stdin_command: Command,
     argument_command: impl FnOnce() -> Command,

@@ -1,16 +1,21 @@
 use crate::Oid;
+#[cfg(not(target_family = "wasm"))]
 use crate::commit::{get_messages, get_tag_names};
-use crate::repository::{GitBinary, RepoPath};
+#[cfg(not(target_family = "wasm"))]
+use crate::repository::GitBinary;
+use crate::repository::RepoPath;
 use anyhow::{Context as _, Result};
 use collections::{HashMap, HashSet};
 use futures::{AsyncWriteExt, TryFutureExt, try_join};
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_family = "wasm"))]
 use smol::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use std::ops::Range;
 use text::{LineEnding, Rope};
 use time::OffsetDateTime;
 use time::UtcOffset;
 use time::macros::format_description;
+#[cfg(not(target_family = "wasm"))]
 use util::command::Stdio;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -20,6 +25,7 @@ pub struct Blame {
     pub tag_names: HashMap<Oid, Vec<String>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Blame {
     pub(crate) async fn for_path(
         git: &GitBinary,
@@ -81,6 +87,7 @@ enum BlameSource<'a> {
     Revision(Oid),
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn run_git_blame(
     git: &GitBinary,
     path: &RepoPath,

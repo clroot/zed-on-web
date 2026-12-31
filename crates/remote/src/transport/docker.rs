@@ -15,6 +15,7 @@ use std::{
     sync::Arc,
 };
 use util::ResultExt;
+#[cfg(not(target_family = "wasm"))]
 use util::command::Stdio;
 use util::redact::{is_valid_environment_name, redact_command};
 use util::shell::ShellKind;
@@ -58,6 +59,7 @@ pub struct DockerConnectionOptions {
     pub remote_env: BTreeMap<String, String>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct DockerExecConnection {
     remote_dir_for_server: String,
     remote_binary_relpath: Option<Arc<RelPath>>,
@@ -68,6 +70,7 @@ pub(crate) struct DockerExecConnection {
     shell: String,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl DockerExecConnection {
     fn remote_binary_path(&self) -> Result<String> {
         let relative_path = self
@@ -742,6 +745,7 @@ impl DockerExecConnection {
 }
 
 #[async_trait(?Send)]
+#[cfg(not(target_family = "wasm"))]
 impl RemoteConnection for DockerExecConnection {
     fn has_wsl_interop(&self) -> bool {
         false

@@ -18,6 +18,7 @@ use rope::Rope;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use smallvec::SmallVec;
+#[cfg(not(target_family = "wasm"))]
 use smol::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use text::LineEnding;
 
@@ -34,13 +35,16 @@ use std::{
     sync::Arc,
 };
 use thiserror::Error;
+#[cfg(not(target_family = "wasm"))]
 use util::command::{Stdio, new_command};
 use util::paths::PathStyle;
 use util::rel_path::RelPath;
 use util::{ResultExt, paths};
 use uuid::Uuid;
 
-pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
+#[cfg(not(target_family = "wasm"))]
+pub use askpass::AskPassSession;
+pub use askpass::{AskPassDelegate, AskPassResult};
 
 pub const REMOTE_CANCELLED_BY_USER: &str = "Operation cancelled by user";
 
@@ -159,7 +163,7 @@ impl CommitDataReader {
         executor: BackgroundExecutor,
         resolve: impl 'static + Send + Sync + Fn(Oid) -> Result<CommitData>,
     ) -> Self {
-        let (request_tx, request_rx) = smol::channel::bounded::<CommitDataRequest>(64);
+        let (request_tx, request_rx) = async_channel::bounded::<CommitDataRequest>(64);
         let resolve = Arc::new(resolve);
         let delay_executor = executor.clone();
         let task = executor.spawn(async move {
@@ -567,6 +571,7 @@ struct LoadedCommitObject {
     is_binary: bool,
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn read_commit_blob<R: smol::io::AsyncBufRead + Unpin>(
     stdout: &mut R,
     info_line: &mut String,
@@ -592,6 +597,7 @@ async fn read_commit_blob<R: smol::io::AsyncBufRead + Unpin>(
     })
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn load_commit_object<R: smol::io::AsyncBufRead + Unpin>(
     object: Option<CommitDiffObject<'_>>,
     stdout: &mut R,
@@ -610,6 +616,7 @@ async fn load_commit_object<R: smol::io::AsyncBufRead + Unpin>(
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn read_shallow_file(shallow_file_path: &Path) -> Result<Option<String>> {
     match smol::fs::read_to_string(shallow_file_path).await {
         Ok(contents) => Ok(Some(contents)),
@@ -627,6 +634,7 @@ fn ensure_revision_is_not_an_option(revision: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn is_shallow_boundary_commit(
     git: &GitBinary,
     shallow_file_path: &Path,
@@ -1174,6 +1182,7 @@ impl std::fmt::Debug for dyn GitRepository {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub struct RealGitRepository {
     pub git_dir: PathBuf,
     pub common_dir: PathBuf,
@@ -1214,6 +1223,7 @@ impl RefEdit {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl RealGitRepository {
     pub fn new(
         dotgit_path: &Path,
@@ -1356,6 +1366,7 @@ pub struct GitCommitTemplate {
     pub template: String,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub async fn get_git_committer(cx: &AsyncApp) -> GitCommitter {
     if cfg!(any(feature = "test-support", test)) {
         return GitCommitter {
@@ -1410,6 +1421,7 @@ fn parse_remote_urls(stdout: &str) -> HashMap<String, String> {
     urls
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl GitRepository for RealGitRepository {
     fn path(&self) -> PathBuf {
         self.git_dir.clone()
@@ -3585,6 +3597,7 @@ impl GitRepository for RealGitRepository {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn run_commit_data_reader(
     git: GitBinary,
     request_rx: async_channel::Receiver<CommitDataRequest>,
@@ -3630,6 +3643,7 @@ async fn run_commit_data_reader(
     Ok(())
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn read_single_commit_response<R: smol::io::AsyncBufRead + Unpin>(
     stdout: &mut R,
     sha: &Oid,
@@ -3760,6 +3774,7 @@ fn git_status_args(path_prefixes: &[RepoPath]) -> Vec<OsString> {
     args
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn untrusted_git_command<S: AsRef<OsStr>>(
     git_binary_path: &Path,
     working_directory: &Path,
@@ -3776,6 +3791,7 @@ pub fn untrusted_git_command<S: AsRef<OsStr>>(
     .build_command(args)
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct GitBinary {
     git_binary_path: PathBuf,
     working_directory: PathBuf,
@@ -3786,6 +3802,7 @@ pub(crate) struct GitBinary {
     is_trusted: bool,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl GitBinary {
     pub(crate) fn new(
         git_binary_path: PathBuf,
@@ -4121,6 +4138,7 @@ struct GitBinaryCommandError {
     status: ExitStatus,
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn run_askpass_command(
     mut ask_pass: AskPassSession,
     git_process: util::command::Child,
@@ -4345,6 +4363,7 @@ fn checkpoint_author_envs() -> HashMap<String, String> {
     ])
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn has_filter_or_ident_attribute_in_git(git: &GitBinary, path: &RepoPath) -> Result<bool> {
     let attributes = git
         .build_command(&["check-attr", "-z", "-a", "--"])

@@ -4,6 +4,9 @@ pub mod protocol;
 pub mod proxy;
 pub mod remote_client;
 pub mod remote_identity;
+// Browsers can describe SSH, WSL and Docker connections but not start them, which leaves most of
+// the transports' helpers without a caller.
+#[cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 mod transport;
 
 #[cfg(target_os = "windows")]

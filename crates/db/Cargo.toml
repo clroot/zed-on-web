@@ -23,11 +23,17 @@ inventory.workspace = true
 log.workspace = true
 paths.workspace = true
 release_channel.workspace = true
-sqlez.workspace = true
-sqlez_macros.workspace = true
 util.workspace = true
 uuid = { workspace = true, features = ["v5", "v7"] }
 zed_env_vars.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+sqlez.workspace = true
+sqlez_macros.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+collections.workspace = true
+parking_lot.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

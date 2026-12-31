@@ -1,10 +1,13 @@
 pub mod auth;
 mod conn;
+#[cfg_attr(target_family = "wasm", path = "web_message_stream.rs")]
 mod message_stream;
 mod notification;
 mod peer;
 
 pub use conn::Connection;
+#[cfg(target_family = "wasm")]
+pub use message_stream::Message;
 pub use notification::*;
 pub use peer::*;
 pub use proto;

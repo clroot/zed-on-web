@@ -1,0 +1,19 @@
+#!/bin/sh
+# Compiles the C code of tree-sitter and its grammars for wasm32-unknown-unknown.
+
+# macOS's `ar` silently leaves WebAssembly objects out of archives, which only surfaces as undefined
+# symbols when linking. Build scripts look for `llvm-ar` next to the compiler, but Xcode's has none.
+compiler=clang
+for directory in /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin; do
+    if [ -x "$directory/clang" ] && [ -x "$directory/llvm-ar" ]; then
+        compiler="$directory/clang"
+        break
+    fi
+done
+
+# The target has no libc. tree-sitter ships the few headers that grammars need and Cargo tells their
+# build scripts where to find them, but most published grammars don't pass that on to the compiler.
+if [ -n "${DEP_TREE_SITTER_LANGUAGE_WASM_HEADERS:-}" ]; then
+    exec "$compiler" "$@" -idirafter "$DEP_TREE_SITTER_LANGUAGE_WASM_HEADERS"
+fi
+exec "$compiler" "$@"

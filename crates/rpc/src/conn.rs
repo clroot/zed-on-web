@@ -1,3 +1,6 @@
+#[cfg(target_family = "wasm")]
+use crate::message_stream::Message as WebSocketMessage;
+#[cfg(not(target_family = "wasm"))]
 use async_tungstenite::tungstenite::Message as WebSocketMessage;
 use futures::{SinkExt as _, StreamExt as _};
 
